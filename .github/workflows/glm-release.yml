@@ -1,7 +1,13 @@
 name: Publish versioned GLM
-run-name: Publish ${{ github.ref_name }}
+run-name: Publish GLM ${{ inputs.model_version || github.ref_name }}
 
 on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: Evaluated GLM version (for example 1.0.0)
+        type: string
+        required: true
   push:
     tags: ['model/glm-win/v*']
 
@@ -9,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.model_version && format('model/glm-win/v{0}', inputs.model_version) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -21,15 +27,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify tag and publish evaluated assets
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.model_version && format('model/glm-win/v{0}', inputs.model_version) || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ ! "$TAG" =~ ^model/glm-win/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a GLM version such as 1.0.0." >&2
+            exit 1
+          fi
+          revision=$(git rev-parse HEAD)
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            if [[ $(git rev-parse "refs/tags/$TAG^{commit}") != "$revision" ]]; then
+              echo "Tag $TAG already points to a different commit." >&2
+              exit 1
+            fi
+          fi
           bundle="models/glm-win/${TAG##*/}"
           PYTHONPATH=src python3 -m dwp.ml.glm_release "$bundle" --tag "$TAG"
           assets=("$bundle/model.json" "$bundle/metrics.json" "$bundle/manifest.json")
@@ -42,8 +60,8 @@ jobs:
             fi
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
-            gh release create "$TAG" --verify-tag --draft --title "$TAG" \
+            gh release create "$TAG" --target "$revision" --draft --title "$TAG" \
               --notes-file "$RUNNER_TEMP/notes.md" "${assets[@]}"
           fi
-          gh release edit "$TAG" --draft=false --latest=false
+          gh release edit "$TAG" --target "$revision" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest=false
           gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
