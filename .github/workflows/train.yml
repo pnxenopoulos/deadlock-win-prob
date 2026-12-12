@@ -7,7 +7,7 @@ on:
       model:
         description: Model to train
         type: choice
-        options: [graph, kumo]
+        options: [graph, kumo, glm]
         default: graph
       model_version:
         description: Model version (for example v1.0.0)
@@ -34,23 +34,23 @@ on:
         type: number
         default: 1
       matches:
-        description: Maximum usable matches to sample (minimum 3)
+        description: Maximum usable matches to sample (at least 3 for graph, 4 for Kumo or GLM)
         type: number
         default: 20
       workers:
-        description: Number of disjoint preparation workers (1-256)
+        description: Replay preparation workers (1-256, graph and Kumo)
         type: number
         default: 4
       max_parallel:
-        description: Maximum preparation jobs running concurrently
+        description: Maximum concurrent replay preparation jobs (graph and Kumo)
         type: number
         default: 4
       epochs:
-        description: Training epochs
+        description: Training epochs (graph)
         type: number
         default: 3
       every:
-        description: Ticks between snapshots
+        description: Ticks between replay snapshots (graph and Kumo)
         type: number
         default: 4096
       max_snapshots:
@@ -77,7 +77,7 @@ on:
         default: Normal
 
 concurrency:
-  group: train-${{ inputs.model }}-${{ inputs.model_version }}
+  group: ${{ inputs.model == 'glm' && format('release-model/glm-win/{0}', inputs.model_version) || format('train-{0}-{1}', inputs.model, inputs.model_version) }}
   cancel-in-progress: false
 
 permissions:
@@ -93,6 +93,7 @@ env:
 
 jobs:
   plan:
+    if: inputs.model != 'glm'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -184,6 +185,7 @@ jobs:
           retention-days: 14
 
   prepare:
+    if: inputs.model != 'glm'
     name: Prepare graph shard ${{ matrix.shard }}
     needs: plan
     runs-on: ubuntu-latest
@@ -237,6 +239,7 @@ jobs:
 
   train:
     needs: [plan, prepare]
+    if: ${{ !cancelled() && (inputs.model == 'glm' || (needs.plan.result == 'success' && needs.prepare.result == 'success')) }}
     outputs:
       artifact_id: ${{ steps.model_artifact.outputs.artifact-id }}
       model_version: ${{ steps.bundle.outputs.model_version }}
@@ -256,15 +259,19 @@ jobs:
         run: |
           if [ "$MODEL" = kumo ]; then
             uv sync --locked --no-dev --extra tabular
+          elif [ "$MODEL" = glm ]; then
+            uv sync --locked --no-dev --extra glm
           else
             uv sync --locked --no-dev --extra export
           fi
       - name: Download expected plan
+        if: inputs.model != 'glm'
         uses: actions/download-artifact@v8
         with:
           name: preparation-plan-${{ needs.plan.outputs.plan_id }}
           path: plan
       - name: Download all completed graph shards
+        if: inputs.model != 'glm'
         uses: actions/download-artifact@v8
         with:
           pattern: parsed-graphs-${{ needs.plan.outputs.plan_id }}-*
@@ -281,6 +288,11 @@ jobs:
           EPOCHS: ${{ inputs.epochs }}
           BATCH_SIZE: ${{ inputs.batch_size }}
           SEED: ${{ inputs.seed }}
+          DAYS: ${{ inputs.days }}
+          MATCHES: ${{ inputs.matches }}
+          MATCH_MODE: ${{ inputs.match_mode }}
+          GAME_MODE: ${{ inputs.game_mode }}
+          MAX_SNAPSHOTS: ${{ inputs.max_snapshots }}
         shell: bash
         run: |
           set -euo pipefail
@@ -300,19 +312,23 @@ jobs:
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
           extra=()
-          args=()
+          args=(--prepared-data prepared --plan plan/plan.json)
           output=runs/ci
           if [ "$MODEL" = kumo ]; then
             extra=(--extra tabular)
-            args=(--features "$FEATURES" --context-rows "$CONTEXT_ROWS" --num-estimators "$NUM_ESTIMATORS")
+            args+=(--features "$FEATURES" --context-rows "$CONTEXT_ROWS" --num-estimators "$NUM_ESTIMATORS")
             if [ "$FEATURES" = heroes-items ]; then
               args+=(--data-version "$DATA_VERSION")
             fi
             output=runs/ci/model
+          elif [ "$MODEL" = glm ]; then
+            extra=(--extra glm)
+            args=(--days "$DAYS" --matches "$MATCHES" --match-modes "$MATCH_MODE"
+                  --game-modes "$GAME_MODE" --max-snapshots "$MAX_SNAPSHOTS")
+            output=runs/ci/model
           fi
           /usr/bin/time -v -o training-resources.log \
             uv run --locked --no-dev "${extra[@]}" dwp-train \
-            --prepared-data prepared --plan plan/plan.json \
             --model "$MODEL" --model-version "$MODEL_VERSION" "${args[@]}" \
             --epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --seed "$SEED" \
             --device cpu --threads 2 --output "$output" 2>&1 | tee training.log
@@ -326,6 +342,11 @@ jobs:
             tag="model/graph-win/$MODEL_VERSION"
             uv run --locked --no-dev --extra export dwp-export runs/ci/model.pt \
               --output runs/ci/model --model-version "$tag"
+          elif [ "$MODEL" = glm ]; then
+            tag="model/glm-win/$MODEL_VERSION"
+            PYTHONPATH=src python3 -m dwp.ml.glm_release runs/ci/model --tag "$tag"
+            jq -sr '"GLM trained on \(.[0].split.train_matches) matches. Validation: \(.[1].validation.matches) matches. Test: \(.[1].test.matches) matches, log loss \(.[1].test.log_loss), Brier score \(.[1].test.brier)."' \
+              runs/ci/model/{manifest,metrics}.json > runs/ci/model/summary.md
           else
             tag="model/kumo-win/$MODEL_VERSION"
           fi
@@ -353,6 +374,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        if: inputs.model == 'glm'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Download model artifact from the completed training job
         uses: actions/download-artifact@v8
         with:
@@ -370,9 +396,20 @@ jobs:
         run: |
           set -euo pipefail
           bundle=artifact/runs/ci/model
+          assets=("$bundle"/*)
+          edit_args=()
           if [ "$MODEL" = graph ]; then
             (cd "$bundle" && sha256sum --check SHA256SUMS)
             latest=--latest
+          elif [ "$MODEL" = glm ]; then
+            PYTHONPATH=src python3 -m dwp.ml.glm_release "$bundle" --tag "$TAG"
+            if git show-ref --verify --quiet "refs/tags/$TAG" && [[ $(git rev-parse "refs/tags/$TAG^{commit}") != "$REVISION" ]]; then
+              echo "Tag $TAG already points to a different commit." >&2
+              exit 1
+            fi
+            assets=("$bundle/model.json" "$bundle/manifest.json" "$bundle/metrics.json")
+            edit_args=(--target "$REVISION" --notes-file release-notes.md)
+            latest=--latest=false
           else
             hash=$(jq -er '.sha256["context.parquet"]' "$bundle/manifest.json")
             (cd "$bundle" && printf '%s  context.parquet\n' "$hash" | sha256sum --check)
@@ -387,12 +424,12 @@ jobs:
               exit 1
             fi
             # A previous upload may have stopped partway through a draft release.
-            gh release upload "$TAG" "$bundle"/* --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
             gh release create "$TAG" --draft --target "$REVISION" \
-              --title "Win probability $TAG" --notes-file release-notes.md "$bundle"/*
+              --title "Win probability $TAG" --notes-file release-notes.md "${assets[@]}"
           fi
-          gh release edit "$TAG" --draft=false "$latest"
+          gh release edit "$TAG" "${edit_args[@]}" --draft=false "$latest"
           gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
 
   website:

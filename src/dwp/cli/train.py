@@ -78,7 +78,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--model", choices=("graph", "kumo", "glm"), default="graph")
     parser.add_argument(
-        "--match-players", type=Path, help="Match-player event Parquet for the GLM"
+        "--match-players",
+        type=Path,
+        help="Use a supplied GLM event dataset instead of sampling recent matches",
     )
     parser.add_argument(
         "--wave-pressure",
@@ -142,8 +144,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.validation_fraction is None:
         args.validation_fraction = 0.15 if args.model == "glm" else 0.10
     if args.model == "glm":
-        if args.match_players is None:
-            parser.error("GLM training requires --match-players")
         if (
             args.prepared_data
             or args.plan
@@ -167,6 +167,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                     train_fraction=args.train_fraction,
                     validation_fraction=args.validation_fraction,
                     bins=args.bins,
+                    days=args.days,
+                    matches=args.matches,
+                    match_modes=args.match_modes,
+                    game_modes=args.game_modes,
+                    candidate_limit=args.candidate_limit,
+                    seed=args.seed,
+                    max_snapshots=args.max_snapshots,
                 )
         except (ValueError, FileExistsError, FileNotFoundError) as error:
             parser.error(str(error))
