@@ -533,20 +533,23 @@ The trainer splits whole matches chronologically (70% train, 15% validation,
 `metrics.json` and `manifest.json`. The manifest records the input Parquet
 checksum, split and fit settings, and asset digests.
 
-To publish, commit the reviewed bundle at `models/glm-win/<version>/` and push
-the matching tag on that commit. For example:
+To publish a reviewed bundle, merge its directory (for example,
+`models/glm-win/v1.0.0/`) into `main`. In GitHub Actions, open **Publish
+versioned GLM**, select **Run workflow** on `main`, and enter `1.0.0`.
+You can also start the same workflow from the CLI:
 
 ```bash
-git tag model/glm-win/v1.0.1
-git push origin refs/tags/model/glm-win/v1.0.1
+gh workflow run glm-release.yml --repo pnxenopoulos/deadlock-win-prob --ref main -f model_version=1.0.0
 ```
 
-The **Publish versioned GLM** workflow checks the manifest and publishes the
-three files as GitHub release assets. To download a published version:
+The workflow verifies the manifest and asset checksums, creates the tag
+`model/glm-win/v1.0.0` at the selected commit, and attaches all three files to
+the GitHub release. Pushing a matching tag also triggers publication.
+To download the release:
 
 ```bash
-gh release download model/glm-win/v1.0.1 --repo pnxenopoulos/deadlock-win-prob \
-  --dir glm-v1.0.1
+gh release download model/glm-win/v1.0.0 --repo pnxenopoulos/deadlock-win-prob \
+  --dir glm-v1.0.0
 ```
 
 ## Train and use KumoTabular small for Deadlock
