@@ -315,10 +315,15 @@ custom plots. Both functions accept the same interval and catalog options.
 
 The manual GitHub Actions workflow is `.github/workflows/train.yml`. Once it is
 on the default branch, select **Actions → Train win probability model → Run
-workflow**. Select a model and enter a version such as `v1.0.0`. In addition to days,
-matches, epochs, sampling, batch size, seed, and
-mode inputs, it accepts **workers** (default 4) and **max_parallel** (default 4).
-The workflow runs a planner, then a preparation matrix capped by `max_parallel`,
+workflow**. Select `graph`, `kumo`, or `glm` and enter an unused version for that
+model such as `v1.0.1`. All three use the file build-age window (`days`), maximum
+usable matches (`matches`), match and game modes, random seed, and per-match
+snapshot cap (`max_snapshots`). Each successful training run publishes a
+versioned model release.
+
+The GLM samples match-player event records directly on the training runner.
+Graph and Kumo use replay preparation workers (`workers`, default 4). For these
+models the workflow runs a planner, then a preparation matrix capped by `max_parallel`,
 then one training/evaluation job after every preparation job succeeds. It uses
 CPU runners. Data-source failures are logged and replaced within each worker's
 assigned pool; a worker may finish below its quota, and the actual counts are
@@ -515,7 +520,24 @@ A lineup is the list of all six drafted hero IDs throughout the game.
 The loader verifies the bundle's tag and SHA-256 digests. Only fitting needs
 the optional `glm` dependency.
 
-To fit a new version, use match-player event Parquet from the
+To train and release a new version, select **glm** under **Actions → Train win
+probability model → Run workflow**. For example, to sample up to 1,000 ranked
+Normal matches from files built in the last seven days:
+
+```bash
+gh workflow run train.yml --repo pnxenopoulos/deadlock-win-prob --ref main \
+  -f model=glm -f model_version=v1.0.1 -f matches=1000 -f days=7
+```
+
+The sampler visits newer files first, samples eligible match IDs by seed, and
+keeps complete six-versus-six matches with pre-victory observations. It caps
+snapshots per match at `max_snapshots` (default 16). Event snapshots use the
+GLM's game-clock timestamps. Fitting requires both winning sides in the training
+split. The manifest records the source files, selected
+match IDs and sampling settings. The workflow publishes the fitted coefficients,
+metrics and manifest under `model/glm-win/<version>`.
+
+For a local fit on a supplied dataset, use match-player event Parquet from the
 [Deadlock data lake](https://data.deadlock-api.com/v1/manifest.json).
 Select ranked Normal games with a team winner. Use one row per player with
 `match_id`, `start_time`, `duration_s`, `hero_id`, `team`, `winning_team`,
@@ -533,7 +555,7 @@ The trainer splits whole matches chronologically (70% train, 15% validation,
 `metrics.json` and `manifest.json`. The manifest records the input Parquet
 checksum, split and fit settings, and asset digests.
 
-To publish a reviewed bundle, merge its directory (for example,
+To publish an already evaluated, checked-in bundle, merge its directory (for example,
 `models/glm-win/v1.0.0/`) into `main`. In GitHub Actions, open **Publish
 versioned GLM**, select **Run workflow** on `main`, and enter `1.0.0`.
 You can also start the same workflow from the CLI:

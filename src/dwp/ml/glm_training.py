@@ -1,5 +1,6 @@
 """Train and select the event-based Deadlock win GLM using chronological match splits."""
 
+from collections.abc import Sequence
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
@@ -7,6 +8,8 @@ from tempfile import TemporaryDirectory
 
 import polars as pl
 
+from dwp.data.deadlock_api import GameMode, MatchMode
+from dwp.data.glm_sampling import sample_glm_states
 from dwp.data.glm_states import snapshots
 from dwp.ml.glm import WinGLM, fit_draft, fit_win_glm
 from dwp.ml.glm_release import file_hash, model_tag, write_json
@@ -99,22 +102,41 @@ def fit_candidates(
 
 
 def train_glm(
-    players: Path,
+    players: Path | None,
     output: Path,
     *,
     model_version: str,
     train_fraction: float = 0.70,
     validation_fraction: float = 0.15,
     bins: int = 10,
+    days: int = 1,
+    matches: int = 20,
+    seed: int = 42,
+    max_snapshots: int = 16,
+    match_modes: Sequence[MatchMode] = ("Ranked",),
+    game_modes: Sequence[GameMode] = ("Normal",),
+    candidate_limit: int | None = None,
 ) -> dict:
     """Fit, evaluate and atomically write the versioned three-file GLM bundle."""
     tag = model_tag(model_version)
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
-    data_hash = file_hash(players)
-    data = snapshots(pl.read_parquet(players))
-    if file_hash(players) != data_hash:
-        raise ValueError("the match-player dataset changed while reading it")
+    if players is None:
+        data, dataset = sample_glm_states(
+            days=days,
+            matches=matches,
+            seed=seed,
+            max_snapshots=max_snapshots,
+            match_modes=match_modes,
+            game_modes=game_modes,
+            candidate_limit=candidate_limit,
+        )
+    else:
+        data_hash = file_hash(players)
+        data = snapshots(pl.read_parquet(players))
+        if file_hash(players) != data_hash:
+            raise ValueError("the match-player dataset changed while reading it")
+        dataset = {"file": players.name, "sha256": data_hash}
     train, validation, test = chronological_split(
         data, train_fraction, validation_fraction
     )
@@ -130,7 +152,7 @@ def train_glm(
         "model_version": tag,
         "target": "archmother_win",
         "match_clock": "elapsed game seconds",
-        "dataset": {"file": players.name, "sha256": data_hash},
+        "dataset": dataset,
         "split": {
             "order_by": ["start", "match_id"],
             "train_fraction": train_fraction,

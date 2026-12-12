@@ -11,8 +11,8 @@ from dwp.data.glm_states import snapshots
 from dwp.ml.glm_release import file_hash, load_glm_model, model_tag
 
 
-def test_train_and_load_versioned_glm(tmp_path: Path):
-    pytest.importorskip("glum")
+@pytest.fixture
+def event_players() -> pl.DataFrame:
     rows = []
     for game in range(10):
         for hero in range(1, 13):
@@ -34,7 +34,12 @@ def test_train_and_load_versioned_glm(tmp_path: Path):
                     "objectives.team_objective": ["Tier2Lane1"],
                 }
             )
-    players = pl.DataFrame(rows)
+    return pl.DataFrame(rows)
+
+
+def test_train_and_load_versioned_glm(tmp_path: Path, event_players: pl.DataFrame):
+    pytest.importorskip("glum")
+    players = event_players
     dataset = tmp_path / "players.parquet"
     players.write_parquet(dataset)
     output = tmp_path / "bundle"
@@ -68,6 +73,74 @@ def test_train_and_load_versioned_glm(tmp_path: Path):
         with pytest.raises(ValueError, match="checksum"):
             load_glm_model(output)
         path.write_bytes(contents)
+
+
+def test_glm_workflow_sampling(tmp_path, monkeypatch, event_players):
+    pytest.importorskip("glum")
+    records = event_players.with_columns(
+        match_mode=pl.lit("Ranked"),
+        game_mode=pl.lit("Normal"),
+        match_outcome=pl.lit("TeamWin"),
+    )
+    # Three complete games plus an incomplete roster and a game without any
+    # pre-victory states. The older file repeats the first three games.
+    newer = tmp_path / "new.parquet"
+    older = tmp_path / "old.parquet"
+    pl.concat(
+        [
+            records.filter(pl.col("match_id") < 3),
+            records.filter(pl.col("match_id") == 3).head(11),
+            records.filter(pl.col("match_id") == 4).with_columns(
+                duration_s=pl.lit(100, dtype=pl.Int64)
+            ),
+        ]
+    ).write_parquet(newer)
+    records.with_columns(
+        match_mode=pl.when(pl.col("match_id") == 8)
+        .then(pl.lit("Unranked"))
+        .otherwise(pl.col("match_mode")),
+        game_mode=pl.when(pl.col("match_id") == 9)
+        .then(pl.lit("Sandbox"))
+        .otherwise(pl.col("game_mode")),
+    ).write_parquet(older)
+
+    def files(days):
+        assert days == 7
+        return [str(newer), str(older)]
+
+    monkeypatch.setattr("dwp.data.glm_sampling.recent_match_player_files", files)
+    args = [
+        "--model",
+        "glm",
+        "--days",
+        "7",
+        "--matches",
+        "7",
+        "--max-snapshots",
+        "1",
+        "--seed",
+        "91",
+    ]
+    selections = []
+    for run in ("first", "repeat"):
+        bundle = tmp_path / run
+        main([*args, "--output", str(bundle)])
+        manifest = json.loads((bundle / "manifest.json").read_text())
+        sources = manifest["dataset"]["sources"]
+        selections.append(sources)
+        assert set(sources[0]["match_ids"]) == {0, 1, 2}
+        selected = [mid for source in sources for mid in source["match_ids"]]
+        assert len(selected) == len(set(selected)) == 7
+        assert set(selected) <= set(range(8))
+        assert (
+            manifest["split"]["train_matches"]
+            == manifest["split"]["train_snapshots"]
+            == 4
+        )
+        load_glm_model(bundle, expected_tag="model/glm-win/v1.0.0")
+    assert selections[0] == selections[1]
+    with pytest.raises(SystemExit):
+        main([*args, "--match-modes", "Tutorial", "--output", str(tmp_path / "empty")])
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "v1", "v1.02.0", "../v1.0.0"])
