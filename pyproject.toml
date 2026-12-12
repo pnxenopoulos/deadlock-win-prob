@@ -30,6 +30,7 @@ dwp-prepare = "dwp.cli.prepare:main"
 dwp-export = "dwp.cli.export:main"
 
 [project.optional-dependencies]
+glm = ["glum==3.5.0"]
 export = [
     "onnx>=1.23.2",
     "onnxruntime>=1.31.1",

@@ -76,7 +76,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=Path,
         help="Expected preparation plan (required with --prepared-data)",
     )
-    parser.add_argument("--model", choices=("graph", "kumo"), default="graph")
+    parser.add_argument("--model", choices=("graph", "kumo", "glm"), default="graph")
+    parser.add_argument(
+        "--match-players", type=Path, help="Match-player event Parquet for the GLM"
+    )
     parser.add_argument(
         "--wave-pressure",
         action=argparse.BooleanOptionalAction,
@@ -110,8 +113,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Graphs per tensor batch for training, validation, and test evaluation",
     )
     parser.add_argument("--learning-rate", type=float, default=3e-4)
-    parser.add_argument("--train-fraction", type=float, default=0.8)
-    parser.add_argument("--validation-fraction", type=float, default=0.1)
+    parser.add_argument(
+        "--train-fraction",
+        type=float,
+        help="Defaults to 0.70 for GLM and 0.80 for replay models",
+    )
+    parser.add_argument(
+        "--validation-fraction",
+        type=float,
+        help="Defaults to 0.15 for GLM and 0.10 for replay models",
+    )
     parser.add_argument("--hidden-dim", type=int, default=128)
     parser.add_argument("--num-heads", type=int, default=4)
     parser.add_argument("--num-layers", type=int, default=3)
@@ -126,6 +137,51 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=Path("runs") / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
     )
     args = parser.parse_args(argv)
+    if args.train_fraction is None:
+        args.train_fraction = 0.70 if args.model == "glm" else 0.80
+    if args.validation_fraction is None:
+        args.validation_fraction = 0.15 if args.model == "glm" else 0.10
+    if args.model == "glm":
+        if args.match_players is None:
+            parser.error("GLM training requires --match-players")
+        if (
+            args.prepared_data
+            or args.plan
+            or args.features
+            or args.wave_pressure
+            or args.device == "cuda"
+        ):
+            parser.error("GLM training uses CPU and match-player events")
+        if args.threads < 1 or args.bins < 1:
+            parser.error("--threads and --bins must be positive")
+        from threadpoolctl import threadpool_limits
+
+        from dwp.ml.glm_training import train_glm
+
+        try:
+            with threadpool_limits(limits=args.threads):
+                metrics = train_glm(
+                    args.match_players,
+                    args.output,
+                    model_version=args.model_version,
+                    train_fraction=args.train_fraction,
+                    validation_fraction=args.validation_fraction,
+                    bins=args.bins,
+                )
+        except (ValueError, FileExistsError, FileNotFoundError) as error:
+            parser.error(str(error))
+        print(
+            json.dumps(
+                {
+                    "output": str(args.output),
+                    "test_log_loss": metrics["test"]["log_loss"],
+                    "test_ece": metrics["test"]["ece"],
+                }
+            )
+        )
+        return
+    if args.match_players is not None:
+        parser.error("--match-players applies only to GLM training")
     features = args.features or DEFAULT_FEATURE_SET
     wave_pressure = args.model == "graph" and args.wave_pressure is not False
     try:

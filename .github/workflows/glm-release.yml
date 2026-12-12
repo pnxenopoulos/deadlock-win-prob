@@ -1,0 +1,49 @@
+name: Publish versioned GLM
+run-name: Publish ${{ github.ref_name }}
+
+on:
+  push:
+    tags: ['model/glm-win/v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify tag and publish evaluated assets
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="models/glm-win/${TAG##*/}"
+          PYTHONPATH=src python3 -m dwp.ml.glm_release "$bundle" --tag "$TAG"
+          assets=("$bundle/model.json" "$bundle/metrics.json" "$bundle/manifest.json")
+          jq -r '"Event-based Deadlock GLM. Held-out log loss: \(.test.log_loss), Brier score: \(.test.brier) across \(.test.matches) matches."' \
+            "$bundle/metrics.json" > "$RUNNER_TEMP/notes.md"
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "Version $TAG is already published."
+              exit 0
+            fi
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md" "${assets[@]}"
+          fi
+          gh release edit "$TAG" --draft=false --latest=false
+          gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

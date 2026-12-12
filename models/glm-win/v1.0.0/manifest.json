@@ -1,0 +1,31 @@
+{
+  "format_version": 1,
+  "model_version": "model/glm-win/v1.0.0",
+  "target": "archmother_win",
+  "match_clock": "elapsed game seconds",
+  "dataset": {
+    "file": "observed-players.parquet",
+    "sha256": "7f93796d969d34be108a63921b5eb97df2e3fca37f139039b5fcaa367349af74"
+  },
+  "split": {
+    "order_by": [
+      "start",
+      "match_id"
+    ],
+    "train_fraction": 0.7,
+    "validation_fraction": 0.15,
+    "train_matches": 9613,
+    "train_snapshots": 83357
+  },
+  "fit": {
+    "glum": "3.5.0",
+    "draft_alpha": 0.003,
+    "state_alpha": 0.003,
+    "time_varying": true,
+    "selection": "match-weighted validation log loss"
+  },
+  "sha256": {
+    "model.json": "f6f8e0b64fbd482631942daaec4266fbf66c98f35809b9b8805fe349d1e6f547",
+    "metrics.json": "1f4eb4bbbee79baa3022b57ff9102c8cd66a9bcb73e0db269ef8bf79e81aae80"
+  }
+}
