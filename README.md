@@ -485,6 +485,70 @@ uv run --locked --extra export pytest
 ```
 
 
+## Versioned win-probability models
+
+Model releases use `model/<model-name>/vMAJOR.MINOR.PATCH`. The names are
+`graph-win`, `kumo-win` and `glm-win`. Pin the full tag when downloading a
+particular model. Each family has its own version sequence.
+
+### Event-based GLM
+
+The GLM estimates the probability of an Archmother win from both six-hero
+drafts and differences in living heroes, net worth, mean level, standing
+Walkers and standing Shrines. Both the draft and state fits have zero
+intercept. The living-hero and net-worth slopes can vary with game time.
+The first bundle is [models/glm-win/v1.0.0](models/glm-win/v1.0.0).
+
+```python
+from pathlib import Path
+from dwp.ml.glm_release import load_glm_model
+
+model = load_glm_model(Path("models/glm-win/v1.0.0"), expected_tag="model/glm-win/v1.0.0")
+probabilities = model.predict(states)
+log_odds_by_feature = model.contributions(states)
+```
+
+Supply a Polars DataFrame with `elapsed_seconds` on the game clock. For each
+side, prefix `lineup`, `alive`, `gold_net_worth`, `mean_level`,
+`walker_standing` and `shrine_standing` with `archmother_` or `hidden_king_`.
+A lineup is the list of all six drafted hero IDs throughout the game.
+The loader verifies the bundle's tag and SHA-256 digests. Only fitting needs
+the optional `glm` dependency.
+
+To fit a new version, use match-player event Parquet from the
+[Deadlock data lake](https://data.deadlock-api.com/v1/manifest.json).
+Select ranked Normal games with a team winner. Use one row per player with
+`match_id`, `start_time`, `duration_s`, `hero_id`, `team`, `winning_team`,
+`stats.time_stamp_s`, `stats.net_worth`, `stats.level`,
+`death_details.game_time_s`, `death_details.death_duration_s`,
+`objectives.destroyed_time_s`, `objectives.team` and `objectives.team_objective`.
+
+```bash
+uv run --locked --extra glm dwp-train --model glm --match-players match-players.parquet \
+  --model-version v1.0.1 --output models/glm-win/v1.0.1
+```
+
+The trainer splits whole matches chronologically (70% train, 15% validation,
+15% test), selects the fit by validation log loss, and writes `model.json`,
+`metrics.json` and `manifest.json`. The manifest records the input Parquet
+checksum, split and fit settings, and asset digests.
+
+To publish, commit the reviewed bundle at `models/glm-win/<version>/` and push
+the matching tag on that commit. For example:
+
+```bash
+git tag model/glm-win/v1.0.1
+git push origin refs/tags/model/glm-win/v1.0.1
+```
+
+The **Publish versioned GLM** workflow checks the manifest and publishes the
+three files as GitHub release assets. To download a published version:
+
+```bash
+gh release download model/glm-win/v1.0.1 --repo pnxenopoulos/deadlock-win-prob \
+  --dir glm-v1.0.1
+```
+
 ## Train and use KumoTabular small for Deadlock
 
 ```bash
