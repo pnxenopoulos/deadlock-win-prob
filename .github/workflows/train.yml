@@ -369,6 +369,8 @@ jobs:
   release:
     name: Publish validated model release
     needs: train
+    # GLM training succeeds with skipped replay jobs in its dependency chain.
+    if: ${{ !cancelled() && needs.train.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -427,7 +429,7 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
             gh release create "$TAG" --draft --target "$REVISION" \
-              --title "Win probability $TAG" --notes-file release-notes.md "${assets[@]}"
+              --title "$TAG" --notes-file release-notes.md "${assets[@]}"
           fi
           gh release edit "$TAG" "${edit_args[@]}" --draft=false "$latest"
           gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
