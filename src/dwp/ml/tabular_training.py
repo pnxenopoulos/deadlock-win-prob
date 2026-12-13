@@ -1,7 +1,6 @@
 """Evaluate and package a versioned KumoTabular context from prepared matches."""
 
 import json
-import re
 from collections.abc import Sequence
 from hashlib import file_digest
 from importlib.metadata import version as package_version
@@ -13,6 +12,7 @@ import polars as pl
 from dwp.data.datasets import split_matches
 from dwp.data.preparation import ReplayMatch
 from dwp.ml.metrics import ProbabilityMetrics, probability_metrics
+from dwp.ml.releases import validate_tag
 from dwp.ml.tabular import (
     WINNER,
     feature_columns,
@@ -97,12 +97,7 @@ def train_tabular(
     the summary use equal total weight per held-out match. The default feature
     set includes hero lineups and item counts and needs a matching data_version.
     """
-    version = r"(0|[1-9][0-9]*)"
-    if (
-        re.fullmatch(rf"model/kumo-win/v{version}\.{version}\.{version}", model_version)
-        is None
-    ):
-        raise ValueError("expected a model version such as model/kumo-win/v1.0.0")
+    validate_tag("kumo", model_version)
     if features not in ("baseline", "heroes", "heroes-items"):
         raise ValueError(f"unknown Kumo feature set: {features}")
     if features == "heroes-items" and not data_version:

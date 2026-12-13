@@ -46,7 +46,7 @@ The replay-trained GLM gave living count zero direct weight at all times. In a t
 
 ## Local files and reproduction
 
-The portable event-based model is in [models/glm-win/v1.0.0](../models/glm-win/v1.0.0). The [training and release instructions](../README.md#event-based-glm) describe its input schema and versioned assets. To repeat the research comparisons with the original study cache in `runs/glm-investigation/`, run the following commands from the repository root.
+The portable event-based model is in [models/glm-win/v1.0.0](../models/glm-win/v1.0.0). The [training and release instructions](../README.md#in-play-replay-glm) describe its input schema and versioned assets. To repeat the research comparisons with the original study cache in `runs/glm-investigation/`, run the following commands from the repository root.
 
 ```sh
 uv run --locked --extra glm python experiments/investigate_manpower.py runs/glm-investigation

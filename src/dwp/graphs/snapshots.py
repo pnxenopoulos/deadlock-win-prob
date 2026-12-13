@@ -201,7 +201,8 @@ def iter_graphs(
         for name, frame in frames.items()
     }
     tick_values: list[int] = tick_frame["tick"].to_list()
-    roster = demo.players.select("steam_id", "team_num").filter(
+    picks = demo.players
+    roster = picks.select("steam_id", "team_num").filter(
         pl.col("steam_id").is_not_null() & pl.col("steam_id").is_unique()
     )
     players = (
@@ -320,6 +321,16 @@ def iter_graphs(
                 "elapsed_seconds",
                 [demo.tick_to_seconds(tick) for tick in tick_values],
                 dtype=pl.Float64,
+            ),
+            # The draft is fixed at match setup, including heroes without a pawn at this tick.
+            *(
+                pl.lit(
+                    picks.filter(pl.col("team_num") == team)["hero_id"]
+                    .sort()
+                    .to_list(),
+                    dtype=pl.List(pl.Int64),
+                ).alias(f"{side}_lineup")
+                for team, side in ((2, "hidden_king"), (3, "archmother"))
             ),
             pl.when(pl.col("event") == "spawned")
             .then(True)

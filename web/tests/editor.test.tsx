@@ -62,7 +62,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL): Promise<Respo
   const url = new URL(String(input));
   if (url.pathname.endsWith("/model/models.json")) {
     return Response.json([
-      { version: "model/graph-win/v1.2.0", path: "" },
+      { version: "model/graph-win/2.0", path: "" },
       { version: "model/graph-win/v1.1.0", path: "previous/" },
     ]);
   }
@@ -147,7 +147,7 @@ test("the editor renders a full roster and sends edits to the prediction worker"
 });
 test("switching models reruns the current scenario and its pinned baseline", async () => {
   await mount();
-  expect(request.model).toMatchObject({ version: "model/graph-win/v1.2.0" });
+  expect(request.model).toMatchObject({ version: "model/graph-win/2.0" });
   await click(document.querySelector(".baseline-button"));
   const initial = request.graphs[0];
   await select("Win probability model", "graph-previous");

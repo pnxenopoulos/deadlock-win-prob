@@ -1,4 +1,4 @@
-"""Train and select the event-based Deadlock win GLM using chronological match splits."""
+"""Fit an in-play GLM on pre-victory replay snapshots."""
 
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -8,12 +8,12 @@ from tempfile import TemporaryDirectory
 
 import polars as pl
 
-from dwp.data.deadlock_api import GameMode, MatchMode
-from dwp.data.glm_sampling import sample_glm_states
-from dwp.data.glm_states import snapshots
-from dwp.ml.glm import WinGLM, fit_draft, fit_win_glm
-from dwp.ml.glm_release import file_hash, model_tag, write_json
+from dwp.data.datasets import split_matches
+from dwp.data.preparation import ReplayMatch
+from dwp.ml.glm import WinGLM, fit_draft, fit_win_glm, replay_states
+from dwp.ml.glm_release import file_hash, write_json
 from dwp.ml.metrics import probability_metrics
+from dwp.ml.releases import validate_tag
 
 
 def score(
@@ -60,12 +60,20 @@ def chronological_split(
 
 
 def training_drafts(train: pl.DataFrame) -> pl.DataFrame:
+    order = ["start", "match_id"] if "start" in train.columns else ["match_id"]
+    a, h = pl.col("archmother_lineup"), pl.col("hidden_king_lineup")
+    heroes = pl.concat_list(a, h)
     return (
-        train.select(
-            "match_id", "start", "label", "archmother_lineup", "hidden_king_lineup"
-        )
+        train.select(*order, "label", a, h)
         .unique()
-        .sort("start", "match_id")
+        .filter(
+            a.list.len() == 6,
+            h.list.len() == 6,
+            heroes.list.n_unique() == 12,
+            heroes.list.drop_nulls().list.len() == 12,
+            heroes.list.min() > 0,
+        )
+        .sort(order)
     )
 
 
@@ -75,11 +83,23 @@ def fit_candidates(
     heroes: dict[str, float],
     *,
     include_manpower: bool = True,
+    replay: bool = False,
 ) -> list[tuple[float, float, WinGLM]]:
     weights = train.select(1 / pl.len().over("match_id")).to_series().to_numpy()
     grid = []
     for varying in (False, True):
         fields = ["mean_level", "walker_standing", "shrine_standing"]
+        if replay:
+            fields.extend(
+                [
+                    "team_health_fraction",
+                    "walker_health_fraction",
+                    "barracks_standing",
+                    "barracks_health_fraction",
+                    "shrine_health_fraction",
+                    "patron_remaining_bars",
+                ]
+            )
         timed = ["net_worth_10k"]
         if include_manpower:
             timed.append("living_heroes")
@@ -101,47 +121,67 @@ def fit_candidates(
     return grid
 
 
+def _labeled_replay_states(replays: Sequence[ReplayMatch]) -> pl.DataFrame:
+    """Project each tick before attaching the match result as its training target."""
+    if len({m.match_id for m in replays}) != len(replays) or len(replays) < 4:
+        raise ValueError("GLM training needs at least four distinct usable replays")
+    frames = []
+    for match in replays:
+        states = replay_states(match.graphs)
+        if (
+            match.label not in (0, 1)
+            or states.is_empty()
+            or states["match_id"].null_count()
+            or not (states["match_id"] == match.match_id).all()
+            or states["tick"].n_unique() != len(states)
+            or not states["tick"]
+            .is_between(0, match.game_over_tick, closed="left")
+            .all()
+        ):
+            raise ValueError(
+                f"expected labeled, distinct pre-victory snapshots for replay {match.match_id}"
+            )
+        frames.append(states.with_columns(label=pl.lit(match.label, dtype=pl.UInt8)))
+    return pl.concat(frames)
+
+
 def train_glm(
-    players: Path | None,
+    replays: Sequence[ReplayMatch],
     output: Path,
     *,
     model_version: str,
+    seed: int = 42,
     train_fraction: float = 0.70,
     validation_fraction: float = 0.15,
     bins: int = 10,
-    days: int = 1,
-    matches: int = 20,
-    seed: int = 42,
-    max_snapshots: int = 16,
-    match_modes: Sequence[MatchMode] = ("Ranked",),
-    game_modes: Sequence[GameMode] = ("Normal",),
-    candidate_limit: int | None = None,
+    sampling: dict | None = None,
 ) -> dict:
     """Fit, evaluate and atomically write the versioned three-file GLM bundle."""
-    tag = model_tag(model_version)
+    validate_tag("glm", model_version)
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
-    if players is None:
-        data, dataset = sample_glm_states(
-            days=days,
-            matches=matches,
-            seed=seed,
-            max_snapshots=max_snapshots,
-            match_modes=match_modes,
-            game_modes=game_modes,
-            candidate_limit=candidate_limit,
-        )
-    else:
-        data_hash = file_hash(players)
-        data = snapshots(pl.read_parquet(players))
-        if file_hash(players) != data_hash:
-            raise ValueError("the match-player dataset changed while reading it")
-        dataset = {"file": players.name, "sha256": data_hash}
-    train, validation, test = chronological_split(
-        data, train_fraction, validation_fraction
+    partitions = split_matches(
+        _labeled_replay_states(replays), train_fraction, validation_fraction, seed=seed
     )
-    heroes = fit_draft(training_drafts(train), alpha=0.003)
-    grid = fit_candidates(train, validation, heroes)
+    train, validation, test = (
+        partitions.train,
+        partitions.validation,
+        partitions.test,
+    )
+    split_info = {
+        "seed": seed,
+        "match_ids": {
+            name: rows["match_id"].unique().sort().to_list()
+            for name, rows in (
+                ("train", train),
+                ("validation", validation),
+                ("test", test),
+            )
+        },
+    }
+    drafts = training_drafts(train)
+    heroes = fit_draft(drafts, alpha=0.003)
+    grid = fit_candidates(train, validation, heroes, replay=True)
     _, alpha, model = min(grid, key=lambda row: row[0])
     metrics = {
         split: score(rows, model.predict(rows)["archmother"], bins=bins)
@@ -149,18 +189,23 @@ def train_glm(
     }
     manifest = {
         "format_version": 1,
-        "model_version": tag,
+        "model_version": model_version,
         "target": "archmother_win",
-        "match_clock": "elapsed game seconds",
-        "dataset": dataset,
+        "match_clock": "active recording seconds",
+        "dataset": {
+            **(sampling or {}),
+            "source": "replay_snapshots",
+            "builds": sorted({m.build for m in replays}),
+        },
         "split": {
-            "order_by": ["start", "match_id"],
+            **split_info,
             "train_fraction": train_fraction,
             "validation_fraction": validation_fraction,
             "train_matches": train["match_id"].n_unique(),
             "train_snapshots": train.height,
         },
         "fit": {
+            "training_drafts": len(drafts),
             "glum": version("glum"),
             "draft_alpha": 0.003,
             "state_alpha": alpha,
