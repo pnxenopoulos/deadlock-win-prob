@@ -5,19 +5,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from dwp.ml.releases import validate_tag
+
 if TYPE_CHECKING:
     from dwp.ml.glm import WinGLM
-
-
-def model_tag(version: str) -> str:
-    number = r"(?:0|[1-9][0-9]*)"
-    if re.fullmatch(rf"v{number}\.{number}\.{number}", version) is None:
-        raise ValueError(f"expected a version such as v1.0.0, got {version!r}")
-    return f"model/glm-win/{version}"
 
 
 def file_hash(path: Path) -> str:
@@ -39,10 +33,10 @@ def write_json(path: Path, value: object) -> None:
 def verify_bundle(bundle: Path, *, expected_tag: str | None = None) -> dict:
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     tag = manifest["model_version"]
+    validate_tag("glm", tag, allow_legacy=True)
     if (
         manifest["format_version"] != 1
         or manifest["target"] != "archmother_win"
-        or tag != model_tag(tag.split("/")[-1])
         or (expected_tag is not None and tag != expected_tag)
     ):
         raise ValueError("unexpected GLM release tag, format or target")
@@ -56,8 +50,11 @@ def load_glm_model(bundle: Path, *, expected_tag: str | None = None) -> WinGLM:
     """Load the checked coefficients for inference without the glum training extra."""
     from dwp.ml.glm import WinGLM
 
-    verify_bundle(bundle, expected_tag=expected_tag)
-    return WinGLM(**json.loads((bundle / "model.json").read_text(encoding="utf-8")))
+    manifest = verify_bundle(bundle, expected_tag=expected_tag)
+    return WinGLM(
+        **json.loads((bundle / "model.json").read_text(encoding="utf-8")),
+        replay_input=manifest.get("dataset", {}).get("source") == "replay_snapshots",
+    )
 
 
 if __name__ == "__main__":

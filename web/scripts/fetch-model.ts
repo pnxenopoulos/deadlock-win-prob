@@ -7,6 +7,7 @@ const directory = fileURLToPath(new URL("../public/model", import.meta.url));
 const version = process.env.DWP_MODEL_VERSION || "latest";
 if (
   version !== "latest" &&
+  !/^model\/graph-win\/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version) &&
   !/^model\/graph-win\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version) &&
   !/^model-[0-9]+-[0-9]+$/.test(version)
 )

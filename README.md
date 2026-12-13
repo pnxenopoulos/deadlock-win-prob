@@ -316,14 +316,13 @@ custom plots. Both functions accept the same interval and catalog options.
 The manual GitHub Actions workflow is `.github/workflows/train.yml`. Once it is
 on the default branch, select **Actions → Train win probability model → Run
 workflow**. Select `graph`, `kumo`, or `glm` and enter an unused version for that
-model such as `v1.0.1`. All three use the file build-age window (`days`), maximum
+model such as `2.0`. All three use the file build-age window (`days`), maximum
 usable matches (`matches`), match and game modes, random seed, and per-match
 snapshot cap (`max_snapshots`). Each successful training run publishes a
 versioned model release.
 
-The GLM samples match-player event records directly on the training runner.
-Graph and Kumo use replay preparation workers (`workers`, default 4). For these
-models the workflow runs a planner, then a preparation matrix capped by `max_parallel`,
+All three models use replay preparation workers (`workers`, default 4). The
+workflow runs a planner, then a preparation matrix capped by `max_parallel`,
 then one training/evaluation job after every preparation job succeeds. It uses
 CPU runners. Data-source failures are logged and replaced within each worker's
 assigned pool; a worker may finish below its quota, and the actual counts are
@@ -424,7 +423,7 @@ Export an existing best-validation checkpoint without retraining:
 
 ```bash
 uv run --locked --extra export dwp-export runs/example/model.pt \
-  --output runs/example/onnx --model-version my-model-v1
+  --output runs/example/onnx --model-version model/graph-win/2.0
 ```
 
 ONNX tooling is an optional `export` extra; normal inference, training, and
@@ -477,7 +476,7 @@ WebGPU execution requires separate operator-coverage and performance validation.
 Each successful manual graph training run exports the browser bundle and adds
 it to the usual Actions artifact. A separate release job checks its checksums,
 uploads the individual bundle files and ZIP, then publishes the GitHub release
-`model/graph-win/v1.0.0` (using the requested version) and marks it latest. Only that job receives
+`model/graph-win/2.0` (for version `2.0`) and marks it latest. Only that job receives
 `contents: write`; preparation/training retain read-only repository permissions.
 The release is created as a draft until asset upload succeeds. Retries can repair
 a partial draft; already-published versions are left unchanged. Release assets
@@ -492,100 +491,101 @@ uv run --locked --extra export pytest
 
 ## Versioned win-probability models
 
-Model releases use `model/<model-name>/vMAJOR.MINOR.PATCH`. The names are
+Model releases use `model/<model-name>/MAJOR.MINOR`. The names are
 `graph-win`, `kumo-win` and `glm-win`. Pin the full tag when downloading a
 particular model. Each family has its own version sequence.
 
-### Event-based GLM
+Deadlock-API supplies candidate match IDs and replay salts. The preparation
+workers use them to download Valve demos, parse the recorded state with Boon,
+and save pre-victory snapshots. The selected trainer fits on training matches
+and evaluates on held-out matches. The publish job verifies the model manifest
+and assets, then creates the Git tag and GitHub Release at the training revision.
 
-The GLM estimates the probability of an Archmother win from both six-hero
-drafts and differences in living heroes, net worth, mean level, standing
-Walkers and standing Shrines. Both the draft and state fits have zero
-intercept. The living-hero and net-worth slopes can vary with game time.
-The first bundle is [models/glm-win/v1.0.0](models/glm-win/v1.0.0).
+| Model | Input at one point in play | Released predictor |
+| --- | --- | --- |
+| Graph | Encoded player, objective, zipline, and global state from a `GraphSnapshot` | ONNX model and graph encoder |
+| Kumo | One row of team features from `tabular_features`, including the configured lineup and inventory fields | Kumo context and feature manifest |
+| GLM | One `GraphSnapshot` or its projected team-state row | Logistic coefficients and draft weights |
 
-```python
-from pathlib import Path
-from dwp.ml.glm_release import load_glm_model
+### In-play replay GLM
 
-model = load_glm_model(Path("models/glm-win/v1.0.0"), expected_tag="model/glm-win/v1.0.0")
-probabilities = model.predict(states)
-log_odds_by_feature = model.contributions(states)
-```
-
-Supply a Polars DataFrame with `elapsed_seconds` on the game clock. For each
-side, prefix `lineup`, `alive`, `gold_net_worth`, `mean_level`,
-`walker_standing` and `shrine_standing` with `archmother_` or `hidden_king_`.
-A lineup is the list of all six drafted hero IDs throughout the game.
-The loader verifies the bundle's tag and SHA-256 digests. Only fitting needs
-the optional `glm` dependency.
-
-To train and release a new version, select **glm** under **Actions → Train win
-probability model → Run workflow**. For example, to sample up to 1,000 ranked
-Normal matches from files built in the last seven days:
+Select **Actions → Train win probability model → Run workflow → glm** and enter
+an unused model version. The preparation workers download the selected demos
+and parse them with Boon. They sample every `every` ticks, exclude pauses and
+ticks at or after victory, and retain up to `max_snapshots` observations per
+match. For example:
 
 ```bash
 gh workflow run train.yml --repo pnxenopoulos/deadlock-win-prob --ref main \
-  -f model=glm -f model_version=v1.0.1 -f matches=1000 -f days=7
+  -f model=glm -f model_version=2.0 -f matches=1000 -f days=7
 ```
 
-The sampler visits newer files first, samples eligible match IDs by seed, and
-keeps complete six-versus-six matches with pre-victory observations. It caps
-snapshots per match at `max_snapshots` (default 16). Event snapshots use the
-GLM's game-clock timestamps. Fitting requires both winning sides in the training
-split. The manifest records the source files, selected
-match IDs and sampling settings. The workflow publishes the fitted coefficients,
-metrics and manifest under `model/glm-win/<version>`.
+The input is one game state. It contains the fixed draft, living hero counts,
+team net worth in souls, levels and health, Walker, Barracks and Shrine counts
+and health, and each Patron's phase and health. Both sides use the same
+coefficients. Team advantages have nonnegative slopes and the map intercept
+is zero. The economy term uses team net worth per 10,000 souls, including
+souls already spent. Net worth and living hero effects can vary with active
+recording time.
 
-For a local fit on a supplied dataset, use match-player event Parquet from the
-[Deadlock data lake](https://data.deadlock-api.com/v1/manifest.json).
-Select ranked Normal games with a team winner. Use one row per player with
-`match_id`, `start_time`, `duration_s`, `hero_id`, `team`, `winning_team`,
-`stats.time_stamp_s`, `stats.net_worth`, `stats.level`,
-`death_details.game_time_s`, `death_details.death_duration_s`,
-`objectives.destroyed_time_s`, `objectives.team` and `objectives.team_objective`.
+Score a tick with a replay-trained bundle:
 
-```bash
-uv run --locked --extra glm dwp-train --model glm --match-players match-players.parquet \
-  --model-version v1.0.1 --output models/glm-win/v1.0.1
+```python
+from pathlib import Path
+from boon import Demo
+from dwp.graphs.snapshots import iter_graphs
+from dwp.ml.glm_release import load_glm_model
+
+model = load_glm_model(Path("replay-glm"))
+demo = Demo("match.dem", preload=False)
+snapshot = next(iter_graphs(demo, ticks=[40960]))
+probabilities = model.predict(snapshot)           # hidden_king and archmother
+log_odds_by_feature = model.contributions(snapshot)
 ```
 
-The trainer splits whole matches chronologically (70% train, 15% validation,
-15% test), selects the fit by validation log loss, and writes `model.json`,
-`metrics.json` and `manifest.json`. The manifest records the input Parquet
-checksum, split and fit settings, and asset digests.
+Boon can omit a player whose pawn is unavailable. Their draft pick stays in
+the snapshot. When either team lacks a complete observation of a player
+statistic, that comparison contributes zero. Observed dead heroes count as
+zero health and retain their recorded net worth. Objective health of zero
+records a destroyed structure. Unobserved objective types remain unknown.
 
-To publish an already evaluated, checked-in bundle, merge its directory (for example,
-`models/glm-win/v1.0.0/`) into `main`. In GitHub Actions, open **Publish
-versioned GLM**, select **Run workflow** on `main`, and enter `1.0.0`.
-You can also start the same workflow from the CLI:
+For a local fit, run:
 
 ```bash
-gh workflow run glm-release.yml --repo pnxenopoulos/deadlock-win-prob --ref main -f model_version=1.0.0
+uv run --locked --extra glm dwp-train --model glm --days 7 --matches 100 \
+  --every 4096 --max-snapshots 16 --model-version 2.0 --output replay-glm
 ```
 
-The workflow verifies the manifest and asset checksums, creates the tag
-`model/glm-win/v1.0.0` at the selected commit, and attaches all three files to
-the GitHub release. Pushing a matching tag also triggers publication.
-To download the release:
+The trainer holds out whole matches using the seed (70% train, 15% validation,
+15% test by default). Only the training split fits the draft and state effects.
+Validation selects the fit by match-weighted log loss. The release includes
+`model.json`, `metrics.json`, and a manifest with the match IDs in each split,
+replay builds, sampling settings, clock convention, and asset checksums.
+
+The published [v1.0.0 model](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win/v1.0.0)
+was trained from match-player events. It accepts game-clock state rows via
+`model.predict(states)`. The [event study](experiments/deadlock-glm.md)
+describes that model's schema and evaluation. Existing release tags continue
+to identify their original assets.
+
+Download a published model by its full tag, for example:
 
 ```bash
-gh release download model/glm-win/v1.0.0 --repo pnxenopoulos/deadlock-win-prob \
-  --dir glm-v1.0.0
+gh release download model/glm-win/2.0 --repo pnxenopoulos/deadlock-win-prob --dir replay-glm
 ```
 
 ## Train and use KumoTabular small for Deadlock
 
 ```bash
 uv run --locked --extra tabular dwp-train \
-  --model kumo --model-version v1.1.0 --days 1 --matches 50 \
-  --data-version 6861 --output runs/kumo-v1.1.0
+  --model kumo --model-version 1.3 --days 1 --matches 50 \
+  --data-version 6861 --output runs/kumo-1.3
 ```
 
 Use `--prepared-data prepared --plan plan.json` to reuse an existing set of
-shards. In GitHub Actions, select `kumo`, enter a model version such as `v1.1.0`,
+shards. In GitHub Actions, select `kumo`, enter a model version such as `1.3`,
 and set `data_version` to the boon-data client version for those replays.
-The release tag for that model version is `model/kumo-win/v1.1.0`. The release contains the compact
+The release tag for that model version is `model/kumo-win/1.3`. The release contains the compact
 context, its manifest, and held-out scores. The preparation shards stay in
 the workflow artifacts.
 
@@ -623,9 +623,9 @@ For example, add lineups and item counts to an existing set of shards:
 
 ```bash
 uv run --locked --extra tabular dwp-train \
-  --model kumo --model-version v1.1.0 \
+  --model kumo --model-version 1.3 \
   --data-version 6861 --prepared-data prepared --plan plan.json \
-  --output runs/kumo-v1.1.0
+  --output runs/kumo-1.3
 ```
 
 Use the manifest and context from the same bundle. The manifest records the
@@ -642,7 +642,7 @@ from dwp.ml.tabular import feature_columns, predict_probabilities, tabular_featu
 from dwp.ml.tabular_training import load_tabular_features, load_tabular_model
 
 demo = Demo("match.dem", preload=False)
-bundle = Path("runs/kumo-v1.1.0")
+bundle = Path("runs/kumo-1.3")
 lineups = load_tabular_features(bundle)
 model = load_tabular_model(bundle)
 end = demo.game_over_tick

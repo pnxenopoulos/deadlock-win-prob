@@ -125,16 +125,20 @@ def test_export_cli_uses_checkpoint_and_records_provenance(tmp_path, graph_snaps
     save_model(checkpoint, model, encoder)
     (tmp_path / "metrics.json").write_text('{"best_epoch":2}')
     (tmp_path / "run.json").write_text(
-        '{"data":{"preparation_plan":{"data_version":null}}}'
+        '{"data":{"model_tag":"model/graph-win/2.0","preparation_plan":{"data_version":null}}}'
     )
     main(
         [
             str(checkpoint),
             "--output",
             str(tmp_path / "release"),
-            "--model-version",
-            "model-ci-test",
         ]
+    )
+    assert (
+        json.loads((tmp_path / "release" / "manifest.json").read_text())[
+            "model_version"
+        ]
+        == "model/graph-win/2.0"
     )
     assert json.loads((tmp_path / "release" / "metrics.json").read_text()) == {
         "best_epoch": 2

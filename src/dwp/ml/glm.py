@@ -1,12 +1,66 @@
-"""Research GLM for P(Archmother wins). Drafts use picks from both teams, including dead heroes."""
+"""In-play GLM for P(Archmother wins) from a snapshot and the fixed draft."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import InitVar, dataclass
 
 import numpy as np
 import polars as pl
 
-from dwp.ml.tabular import SIDES
+from dwp.graphs.snapshots import GraphSnapshot
+from dwp.ml.tabular import FEATURE_COLUMNS, SIDES, snapshot_row
+
+
+def replay_states(graphs: Iterable[GraphSnapshot]) -> pl.DataFrame:
+    """Project each tick independently. Missing pawns cannot reduce a team's totals."""
+    rows = []
+    for graph in graphs:
+        row = snapshot_row(graph)
+        setup = graph.global_info.row(0, named=True)
+        for team, side in SIDES.items():
+            players = graph.players.filter(pl.col("team_num") == team)
+            ids = players["hero_id"].to_list()
+            # Older shards have no setup roster. Only this tick may supply its picks.
+            picks = setup.get(f"{side}_lineup", sorted(h for h in ids if h is not None))
+            row[f"{side}_lineup"] = picks
+            complete = (
+                len(ids) == 6
+                and len(set(ids)) == 6
+                and all(h is not None and h > 0 for h in ids)
+                and picks is not None
+                and set(ids) == set(picks)
+            )
+            for stat, source in (
+                ("gold_net_worth", "gold_net_worth"),
+                ("souls", "souls"),
+                ("spent_souls", "spent_souls"),
+                ("alive", "is_alive"),
+                ("mean_level", "level"),
+            ):
+                if not complete or players[source].null_count():
+                    row[f"{side}_{stat}"] = None
+            living = players.filter(pl.col("is_alive"))
+            if (
+                not complete
+                or players["is_alive"].null_count()
+                or living["health"].null_count()
+                or living["max_health"].null_count()
+                or (living["max_health"] <= 0).any()
+            ):
+                row[f"{side}_health_fraction"] = None
+        rows.append(row)
+    return pl.DataFrame(
+        rows,
+        schema={
+            "match_id": pl.UInt64,
+            "tick": pl.Int64,
+            **{
+                name: pl.Float64
+                for name in FEATURE_COLUMNS
+                if name != "gold_net_worth_diff"
+            },
+            **{f"{side}_lineup": pl.List(pl.Int64) for side in SIDES.values()},
+        },
+    )
 
 
 def _difference(field: str) -> pl.Expr:
@@ -128,9 +182,19 @@ class WinGLM:
     coefficients: dict[str, float]
     hero_weights: dict[str, float]
     varying: bool
+    replay_input: InitVar[bool] = False
 
-    def contributions(self, states: pl.DataFrame) -> pl.DataFrame:
+    def __post_init__(self, replay_input: bool) -> None:
+        self._replay_input = replay_input
+
+    def contributions(self, states: pl.DataFrame | GraphSnapshot) -> pl.DataFrame:
         """Return additive contributions to Archmother log-odds for each snapshot."""
+        if isinstance(states, GraphSnapshot):
+            if not self._replay_input:
+                raise ValueError(
+                    "Scoring a replay snapshot requires a replay-trained GLM bundle"
+                )
+            states = replay_states([states])
         terms = advantages(states, varying=self.varying, fields=list(self.coefficients))
         return terms.select(
             pl.col(k) * v for k, v in self.coefficients.items()
@@ -139,7 +203,7 @@ class WinGLM:
             draft=pl.Series(draft_score(states, self.hero_weights)),
         )
 
-    def predict(self, states: pl.DataFrame) -> pl.DataFrame:
+    def predict(self, states: pl.DataFrame | GraphSnapshot) -> pl.DataFrame:
         """Score replay/scenario rows with fixed rosters. No fitting library is required."""
         logit = self.contributions(states).sum_horizontal().to_numpy()
         archmother = np.exp(-np.logaddexp(0, -logit))

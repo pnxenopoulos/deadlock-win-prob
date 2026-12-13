@@ -157,7 +157,7 @@ def model_bundle(
     tabular_training.train_tabular(
         matches,
         output,
-        model_version="model/kumo-win/v1.0.0",
+        model_version="model/kumo-win/1.0",
         context_rows=3,
         features="baseline",
     )
@@ -172,7 +172,7 @@ def test_kumo_context_uses_only_training_matches(model_bundle: Path) -> None:
     assert set(context["elapsed_seconds"]) <= set(training_ids)
     assert set(context[WINNER]) == {"archmother", "hidden_king"}
     manifest = json.loads((model_bundle / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["model_version"] == "model/kumo-win/v1.0.0"
+    assert manifest["model_version"] == "model/kumo-win/1.0"
 
 
 def test_kumo_loader_rejects_a_changed_context(model_bundle: Path) -> None:

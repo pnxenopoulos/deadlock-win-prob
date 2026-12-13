@@ -74,7 +74,7 @@ def demo(monkeypatch: pytest.MonkeyPatch) -> Mock:
         "ziplines": ziplines,
     }
     parsed.players = pl.DataFrame(
-        {"steam_id": [11, 22], "team_num": [2, 3]},
+        {"steam_id": [11, 22], "team_num": [2, 3], "hero_id": [101, 102]},
         schema_overrides={"steam_id": pl.UInt64},
     )
     parsed.objectives = pl.DataFrame(

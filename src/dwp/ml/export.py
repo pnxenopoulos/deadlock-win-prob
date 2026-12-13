@@ -308,6 +308,7 @@ def export_onnx(
     manifest = {
         "format_version": 1,
         "model_version": model_version
+        or source_run.get("data", {}).get("model_tag")
         or hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         "model": "model.onnx",
         "encoder": "encoder.json",

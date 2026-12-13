@@ -63,6 +63,55 @@ def feature_columns(lineups: LineupFeatures) -> tuple[str, ...]:
     )
 
 
+def snapshot_row(graph: GraphSnapshot, lineups: LineupFeatures = _BASELINE) -> dict:
+    """Aggregate the observations at one replay tick for tabular models."""
+    row = graph.global_info.select("elapsed_seconds", "mid_boss_up").row(0, named=True)
+    row.update(match_id=graph.match_id, tick=graph.tick)
+    players = graph.players
+    objectives = graph.objectives
+    for team, side in SIDES.items():
+        team_players = players.filter(pl.col("team_num") == team)
+        stats = team_players.select(
+            *(
+                _sum_observed(column).alias(column)
+                for column in ("souls", "spent_souls", "gold_net_worth")
+            ),
+            alive=_sum_observed("is_alive"),
+            health_fraction=pl.when(~pl.col("is_alive"))
+            .then(0.0)
+            .otherwise(_health_fraction())
+            .mean(),
+            mean_level=pl.col("level").mean(),
+        ).row(0, named=True)
+        objective_type = pl.col("objective_type")
+        objective_stats = []
+        for kind in _OBJECTIVES:
+            selected = objective_type == kind
+            health = pl.col("health").filter(selected)
+            objective_stats.extend(
+                (
+                    pl.when(health.count() > 0)
+                    .then((health > 0).sum())
+                    .alias(f"{kind}_standing"),
+                    _health_fraction()
+                    .filter(selected)
+                    .mean()
+                    .alias(f"{kind}_health_fraction"),
+                )
+            )
+        stats.update(
+            objectives.filter(pl.col("team_num") == team)
+            .select(
+                *objective_stats,
+                patron_phase=pl.col("phase").filter(objective_type == "patron").max(),
+            )
+            .row(0, named=True)
+        )
+        stats.update(lineups.values(team_players))
+        row.update({f"{side}_{name}": value for name, value in stats.items()})
+    return row
+
+
 def tabular_features(
     graphs: Sequence[GraphSnapshot], lineups: LineupFeatures = _BASELINE
 ) -> pl.DataFrame:
@@ -75,57 +124,7 @@ def tabular_features(
     and tick are available for joins and are excluded from Kumo inputs.
     Pass the training lineup vocabulary and item catalog to add those features.
     """
-    rows = []
-    for graph in graphs:
-        row = graph.global_info.select("elapsed_seconds", "mid_boss_up").row(
-            0, named=True
-        )
-        row.update(match_id=graph.match_id, tick=graph.tick)
-        players = graph.players
-        objectives = graph.objectives
-        for team, side in SIDES.items():
-            team_players = players.filter(pl.col("team_num") == team)
-            stats = team_players.select(
-                *(
-                    _sum_observed(column).alias(column)
-                    for column in ("souls", "spent_souls", "gold_net_worth")
-                ),
-                alive=_sum_observed("is_alive"),
-                health_fraction=pl.when(~pl.col("is_alive"))
-                .then(0.0)
-                .otherwise(_health_fraction())
-                .mean(),
-                mean_level=pl.col("level").mean(),
-            ).row(0, named=True)
-            objective_type = pl.col("objective_type")
-            objective_stats = []
-            for kind in _OBJECTIVES:
-                selected = objective_type == kind
-                health = pl.col("health").filter(selected)
-                objective_stats.extend(
-                    (
-                        pl.when(health.count() > 0)
-                        .then((health > 0).sum())
-                        .alias(f"{kind}_standing"),
-                        _health_fraction()
-                        .filter(selected)
-                        .mean()
-                        .alias(f"{kind}_health_fraction"),
-                    )
-                )
-            stats.update(
-                objectives.filter(pl.col("team_num") == team)
-                .select(
-                    *objective_stats,
-                    patron_phase=pl.col("phase")
-                    .filter(objective_type == "patron")
-                    .max(),
-                )
-                .row(0, named=True)
-            )
-            stats.update(lineups.values(team_players))
-            row.update({f"{side}_{name}": value for name, value in stats.items()})
-        rows.append(row)
+    rows = [snapshot_row(graph, lineups) for graph in graphs]
     columns = feature_columns(lineups)
     schema = {
         "match_id": pl.UInt64,
