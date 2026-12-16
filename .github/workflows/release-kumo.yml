@@ -84,18 +84,18 @@ jobs:
       model: kumo
       release_name: ${{ inputs.release_name }}
       model_version: ${{ inputs.model_version }}
-      days: ${{ inputs.days }}
-      matches: ${{ inputs.matches }}
+      days: ${{ fromJSON(inputs.days) }}
+      matches: ${{ fromJSON(inputs.matches) }}
       min_rank: ${{ inputs.min_rank }}
       max_rank: ${{ inputs.max_rank }}
       match_mode: ${{ inputs.match_mode }}
       game_mode: ${{ inputs.game_mode }}
-      workers: ${{ inputs.workers }}
-      max_parallel: ${{ inputs.max_parallel }}
-      every: ${{ inputs.every }}
-      max_snapshots: ${{ inputs.max_snapshots }}
-      seed: ${{ inputs.seed }}
+      workers: ${{ fromJSON(inputs.workers) }}
+      max_parallel: ${{ fromJSON(inputs.max_parallel) }}
+      every: ${{ fromJSON(inputs.every) }}
+      max_snapshots: ${{ fromJSON(inputs.max_snapshots) }}
+      seed: ${{ fromJSON(inputs.seed) }}
       features: ${{ inputs.features }}
       data_version: ${{ inputs.data_version }}
-      context_rows: ${{ inputs.context_rows }}
-      num_estimators: ${{ inputs.num_estimators }}
+      context_rows: ${{ fromJSON(inputs.context_rows) }}
+      num_estimators: ${{ fromJSON(inputs.num_estimators) }}

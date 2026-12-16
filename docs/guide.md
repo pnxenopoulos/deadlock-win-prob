@@ -45,7 +45,7 @@ states = model.iter_states(demo, every=4096, end_tick=end - 1 if end else None)
 scores = model.predict((s for s in states if s.players.height), batch_size=4)
 ```
 
-The [event-trained GLM v1.0.0](../experiments/deadlock-glm.md) uses a different
+The [event-trained GLM v1.0.0](../models/glm-win/v1.0.0) uses a different
 clock and input schema. Use `load_glm_model` with game-clock rows for that release.
 
 ## Prepare replays
@@ -324,8 +324,8 @@ replay builds, sampling settings, clock convention, and asset checksums.
 
 The published [v1.0.0 model](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win/v1.0.0)
 was trained from match-player events. It accepts game-clock state rows via
-`model.predict(states)`. The [event study](../experiments/deadlock-glm.md)
-describes that model's schema and evaluation. Existing release tags continue
+`model.predict(states)`. See the [evaluation metrics](../models/glm-win/v1.0.0/metrics.json)
+for validation and test scores. Existing release tags continue
 to identify their original assets.
 
 Download a published model by its full tag, for example:
@@ -641,7 +641,7 @@ and assets, then creates the Git tag and GitHub Release at the training revision
 
 `min_rank` and `max_rank` filter the [Deadlock API data lake](https://deadlock-api.com/data-dumps)
 `match_player.average_badge` field for the whole lobby. Each bound accepts
-a [tier name](https://api.deadlock-api.com/v1/assets/ranks) or an exact badge ID
+a [tier name](https://api.deadlock-api.com/v1/assets/ranks) or an [exact badge ID](../README.md#lobby-rank-filters)
 (`tier * 10 + subrank`, subrank 1–6). A name includes the full tier. For
 example, `Phantom` as the minimum means 91 and `Ascendant` as the maximum means
 106. Leave either end blank for an open range. With a filter, unknown and
