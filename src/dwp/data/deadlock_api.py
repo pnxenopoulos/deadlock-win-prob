@@ -12,7 +12,7 @@ from dwp.data._http import USER_AGENT
 
 MANIFEST_URL = "https://data.deadlock-api.com/v1/manifest.json"
 
-# Valve encodes badge IDs as tier * 10 + subrank (I through VI).
+# Ranked badges use tier * 10 + subrank (I through VI). Obscurus has no subranks.
 RANKS = (
     "Initiate",
     "Seeker",
@@ -26,20 +26,24 @@ RANKS = (
     "Ascendant",
     "Eternus",
 )
-_BADGES = tuple(
+_RANKED_BADGES = tuple(
     tier * 10 + sub for tier in range(1, len(RANKS) + 1) for sub in range(1, 7)
 )
+_BADGES = (0,) + _RANKED_BADGES
 
 
 def rank_bound(value: str, *, upper: bool = False) -> int:
     """Resolve a CLI tier name to its inclusive edge, or accept a badge ID."""
+    if value.casefold() in ("obscurus", "unranked"):
+        return 0
     for tier, name in enumerate(RANKS, 1):
         if value.casefold() == name.casefold():
             return tier * 10 + (6 if upper else 1)
     if value.isdecimal() and int(value) in _BADGES:
         return int(value)
     raise ValueError(
-        f"invalid rank {value!r}, expected a tier name or badge ID (11–116, subrank 1–6)"
+        f"invalid rank {value!r}, expected a tier name, 0 (Obscurus), "
+        "or a ranked badge ID (11–116, subrank 1–6)"
     )
 
 
@@ -47,7 +51,8 @@ def validate_ranks(min_rank: int | None, max_rank: int | None) -> None:
     for rank in (min_rank, max_rank):
         if rank is not None and rank not in _BADGES:
             raise ValueError(
-                f"invalid rank badge {rank}, expected tier 1–11 and subrank 1–6"
+                f"invalid rank badge {rank}, expected 0 (Obscurus) or "
+                "tier 1–11 and subrank 1–6"
             )
     if min_rank is not None and max_rank is not None and min_rank > max_rank:
         raise ValueError("min_rank cannot exceed max_rank")
@@ -140,6 +145,7 @@ def load_recent_matches(
     so matches in those files may have older start times. Optional limit bounds
     the number of distinct matches collected, visiting newer files first.
     Rank bounds are inclusive Deadlock API average_badge IDs for the lobby.
+    A bounded query includes Obscurus only when a bound explicitly selects 0.
     """
     if limit is not None and limit <= 0:
         raise ValueError("limit must be positive")
@@ -150,11 +156,12 @@ def load_recent_matches(
     matches = eligible_match_players(urls, match_modes, game_modes)
     if min_rank is not None or max_rank is not None:
         # Filter the match-level badge before deduplication and candidate limits.
-        # Null, unranked and placement badges are ineligible for a bounded query.
+        badges = _BADGES if 0 in (min_rank, max_rank) else _RANKED_BADGES
         allowed = [
             b
-            for b in _BADGES
-            if (min_rank or _BADGES[0]) <= b <= (max_rank or _BADGES[-1])
+            for b in badges
+            if (min_rank is None or min_rank <= b)
+            and (max_rank is None or b <= max_rank)
         ]
         matches = matches.filter(pl.col("average_badge").is_in(allowed))
     selected = matches.select("match_id", "winning_team").unique(maintain_order=True)

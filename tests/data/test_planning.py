@@ -65,14 +65,20 @@ def test_workers_are_capped_by_target_and_available_urls(candidates: Mock) -> No
         plan_matches(matches=3)
 
 
-def test_rank_bounds_reach_discovery_and_plan_identity(candidates, tmp_path):
+@pytest.mark.parametrize(
+    "low,high,expected_low,expected_high",
+    [("Phantom", "105", 91, 105), ("0", "116", 0, 116), ("Obscurus", "0", 0, 0)],
+)
+def test_rank_bounds_reach_discovery_and_plan_identity(
+    candidates, tmp_path, low, high, expected_low, expected_high
+):
     from dwp.cli.prepare import main
 
     path = tmp_path / "ranked.json"
-    main(["plan", "--min-rank", "Phantom", "--max-rank", "105", "--output", str(path)])
+    main(["plan", "--min-rank", low, "--max-rank", high, "--output", str(path)])
     plan = read_plan(path)
-    assert plan["source"]["min_rank"] == candidates.call_args.kwargs["min_rank"] == 91
-    assert plan["source"]["max_rank"] == candidates.call_args.kwargs["max_rank"] == 105
+    for key, expected in (("min_rank", expected_low), ("max_rank", expected_high)):
+        assert plan["source"][key] == candidates.call_args.kwargs[key] == expected
     assert plan["plan_id"] != plan_matches()["plan_id"]
 
 

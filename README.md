@@ -58,7 +58,7 @@ Phantom I (`91`) through Ascendant VI (`106`).
 
 | Tier | Rank | I | II | III | IV | V | VI |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | Obscurus (unranked) | 0 | — | — | — | — | — |
+| 0 | Obscurus (badge `0`) | — | — | — | — | — | — |
 | 1 | Initiate | 11 | 12 | 13 | 14 | 15 | 16 |
 | 2 | Seeker | 21 | 22 | 23 | 24 | 25 | 26 |
 | 3 | Acolyte | 31 | 32 | 33 | 34 | 35 | 36 |
@@ -71,5 +71,6 @@ Phantom I (`91`) through Ascendant VI (`106`).
 | 10 | Ascendant | 101 | 102 | 103 | 104 | 105 | 106 |
 | 11 | Eternus | 111 | 112 | 113 | 114 | 115 | 116 |
 
-Leave either bound blank for an open range. Setting either bound excludes
-unranked and unknown lobbies. Badge `0` is shown for reference only.
+Leave both fields blank to skip rank filtering, including lobbies with missing
+badges. Use `0`–`116` for all known badges, `11`–`116` for ranked badges only,
+or `0`–`0` for Obscurus (unranked) only. The match mode filter still applies.

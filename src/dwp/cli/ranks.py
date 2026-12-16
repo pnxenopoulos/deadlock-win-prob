@@ -13,10 +13,12 @@ def add_rank_options(parser: argparse.ArgumentParser) -> None:
             raise argparse.ArgumentTypeError(str(error)) from error
 
     parser.add_argument(
-        "--min-rank", type=parse, help="Lowest lobby tier or badge, e.g. Phantom or 91"
+        "--min-rank",
+        type=parse,
+        help="Lowest lobby tier or badge, e.g. Phantom or 91 (0 includes Obscurus)",
     )
     parser.add_argument(
         "--max-rank",
         type=lambda value: parse(value, upper=True),
-        help="Highest lobby tier or badge, e.g. Ascendant or 106",
+        help="Highest lobby tier or badge, e.g. Ascendant or 106 (0 for Obscurus only)",
     )

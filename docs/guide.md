@@ -644,8 +644,14 @@ and assets, then creates the Git tag and GitHub Release at the training revision
 a [tier name](https://api.deadlock-api.com/v1/assets/ranks) or an [exact badge ID](../README.md#lobby-rank-filters)
 (`tier * 10 + subrank`, subrank 1–6). A name includes the full tier. For
 example, `Phantom` as the minimum means 91 and `Ascendant` as the maximum means
-106. Leave either end blank for an open range. With a filter, unknown and
-unranked lobbies are excluded. With neither bound, selection is unchanged.
+106. Leave both bounds blank to skip the badge filter, including for lobbies
+with missing badges.
+
+Obscurus has badge ID `0` and no subranks. The CLI and Actions accept `0`,
+`Obscurus` or `Unranked` for either bound. A filtered range excludes missing
+badges and includes Obscurus only if a bound explicitly selects it. For example,
+set `min_rank=0` and `max_rank=116` for all known badges, or set both to `0`
+for Obscurus alone. The match mode is a separate filter that defaults to `Ranked`.
 
 Locally, pass `--min-rank Phantom --max-rank 106` to `dwp-train` for live
 discovery or to `dwp-prepare plan` before creating shards. Prepared data uses

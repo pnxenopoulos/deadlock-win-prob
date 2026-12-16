@@ -275,7 +275,31 @@ def test_match_rank_filter_is_inclusive_and_precedes_limit(
     assert rank_bound("114", upper=True) == 114
 
 
-@pytest.mark.parametrize("low,high", [(0, None), (97, None), (None, 117), (101, 91)])
+def test_zero_rank_selects_obscurus_but_not_unknown_badges(
+    match_player_response, tmp_path
+):
+    path = tmp_path / "recent.parquet"
+    row = pl.read_parquet(path).head(1)
+    badges = [0, None, 10, 11, 97, 116]
+    pl.concat([row] * len(badges)).with_columns(
+        match_id=pl.Series(range(1, len(badges) + 1)),
+        average_badge=pl.Series(badges, dtype=pl.UInt32),
+    ).write_parquet(path)
+
+    assert load_recent_matches(2, min_rank=0, max_rank=116)["match_id"].to_list() == [
+        1,
+        4,
+        6,
+    ]
+    assert load_recent_matches(2, min_rank=0, max_rank=0)["match_id"].to_list() == [1]
+    assert load_recent_matches(2, max_rank=0)["match_id"].to_list() == [1]
+    assert load_recent_matches(2, max_rank=116)["match_id"].to_list() == [4, 6]
+    assert rank_bound("unranked", upper=True) == 0
+
+
+@pytest.mark.parametrize(
+    "low,high", [(-1, None), (10, None), (97, None), (None, 117), (101, 91), (11, 0)]
+)
 def test_invalid_rank_never_fetches(low, high, match_player_response):
     with pytest.raises(ValueError, match="rank"):
         load_recent_matches(2, min_rank=low, max_rank=high)

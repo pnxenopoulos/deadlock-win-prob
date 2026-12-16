@@ -20,10 +20,10 @@ on:
         type: number
         default: 20
       min_rank:
-        description: Minimum lobby rank inclusive (e.g. Phantom or 91, blank for any)
+        description: Minimum lobby rank inclusive (e.g. Phantom or 91, 0 includes Obscurus, blank for no minimum)
         type: string
       max_rank:
-        description: Maximum lobby rank inclusive (e.g. Ascendant or 106, blank for any)
+        description: Maximum lobby rank inclusive (e.g. Ascendant or 106, 0 for Obscurus only, blank for no maximum)
         type: string
       match_mode:
         description: Match mode
