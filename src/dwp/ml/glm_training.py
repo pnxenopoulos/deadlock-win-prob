@@ -10,7 +10,13 @@ import polars as pl
 
 from dwp.data.datasets import split_matches
 from dwp.data.preparation import ReplayMatch
-from dwp.ml.glm import WinGLM, fit_draft, fit_win_glm, replay_states
+from dwp.ml.glm import (
+    OPTIONAL_REPLAY_FIELDS,
+    WinGLM,
+    fit_draft,
+    fit_win_glm,
+    replay_states,
+)
 from dwp.ml.glm_release import file_hash, write_json
 from dwp.ml.metrics import probability_metrics
 from dwp.ml.releases import validate_tag
@@ -84,10 +90,31 @@ def fit_candidates(
     *,
     include_manpower: bool = True,
     replay: bool = False,
+    state_alpha: float | None = None,
+    time_effects: str = "auto",
 ) -> list[tuple[float, float, WinGLM]]:
+    if time_effects not in ("auto", "constant", "varying"):
+        raise ValueError(f"unknown GLM time effects: {time_effects}")
+    varying_options = (
+        (False, True) if time_effects == "auto" else (time_effects == "varying",)
+    )
+    penalties = (0.003, 0.03) if state_alpha is None else (state_alpha,)
     weights = train.select(1 / pl.len().over("match_id")).to_series().to_numpy()
+    # Old shards still have zipline nodes but lack pickup histories. Only fit
+    # comparisons observed on both sides in the training split.
+    observed = [
+        field
+        for field in OPTIONAL_REPLAY_FIELDS
+        if replay
+        and train.select(
+            (
+                pl.col(f"archmother_{field}").is_not_null()
+                & pl.col(f"hidden_king_{field}").is_not_null()
+            ).any()
+        ).item()
+    ]
     grid = []
-    for varying in (False, True):
+    for varying in varying_options:
         fields = ["mean_level", "walker_standing", "shrine_standing"]
         if replay:
             fields.extend(
@@ -98,6 +125,7 @@ def fit_candidates(
                     "barracks_health_fraction",
                     "shrine_health_fraction",
                     "patron_remaining_bars",
+                    *observed,
                 ]
             )
         timed = ["net_worth_10k"]
@@ -105,7 +133,7 @@ def fit_candidates(
             timed.append("living_heroes")
         for name in timed:
             fields.extend([name + "_early", name + "_late"] if varying else [name])
-        for alpha in (0.003, 0.03):
+        for alpha in penalties:
             model = fit_win_glm(
                 train,
                 heroes,
@@ -155,6 +183,9 @@ def train_glm(
     validation_fraction: float = 0.15,
     bins: int = 10,
     sampling: dict | None = None,
+    draft_alpha: float = 0.003,
+    state_alpha: float | None = None,
+    time_effects: str = "auto",
 ) -> dict:
     """Fit, evaluate and atomically write the versioned three-file GLM bundle."""
     validate_tag("glm", model_version)
@@ -180,8 +211,15 @@ def train_glm(
         },
     }
     drafts = training_drafts(train)
-    heroes = fit_draft(drafts, alpha=0.003)
-    grid = fit_candidates(train, validation, heroes, replay=True)
+    heroes = fit_draft(drafts, alpha=draft_alpha)
+    grid = fit_candidates(
+        train,
+        validation,
+        heroes,
+        replay=True,
+        state_alpha=state_alpha,
+        time_effects=time_effects,
+    )
     _, alpha, model = min(grid, key=lambda row: row[0])
     metrics = {
         split: score(rows, model.predict(rows)["archmother"], bins=bins)
@@ -207,9 +245,12 @@ def train_glm(
         "fit": {
             "training_drafts": len(drafts),
             "glum": version("glum"),
-            "draft_alpha": 0.003,
+            "draft_alpha": draft_alpha,
+            "time_effects": time_effects,
             "state_alpha": alpha,
             "time_varying": model.varying,
+            "state_features": list(model.coefficients),
+            "state_coefficient_lower_bound": 0.0,
             "selection": "match-weighted validation log loss",
         },
     }

@@ -10,7 +10,8 @@ from typing import get_args
 
 import polars as pl
 
-from dwp.data.deadlock_api import GameMode, MatchMode
+from dwp.cli.ranks import add_rank_options
+from dwp.data.deadlock_api import GameMode, MatchMode, validate_ranks
 from dwp.data.planning import plan_matches, read_plan, write_plan
 from dwp.data.preparation import prepare_replays
 from dwp.graphs.parquet import save_graph_shard
@@ -30,6 +31,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     planner.add_argument("--max-snapshots", type=int, default=16)
     planner.add_argument("--seed", type=int, default=42)
     planner.add_argument("--candidate-limit", type=int)
+    add_rank_options(planner)
     planner.add_argument(
         "--match-modes",
         nargs="+",
@@ -43,6 +45,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=["Normal"],
     )
     planner.add_argument("--data-version")
+    planner.add_argument(
+        "--glm-features",
+        action="store_true",
+        help="Include Guardian, Mid Boss and pickup totals for the replay GLM",
+    )
     planner.add_argument(
         "--wave-pressure",
         action=argparse.BooleanOptionalAction,
@@ -62,6 +69,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     os.environ.setdefault("BOON_TICK_SEGMENTS", "1")
     if args.command == "plan":
+        try:
+            validate_ranks(args.min_rank, args.max_rank)
+        except ValueError as error:
+            parser.error(str(error))
         if args.max_parallel < 1:
             parser.error("max-parallel must be positive")
         plan = plan_matches(
@@ -74,8 +85,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             candidate_limit=args.candidate_limit,
             match_modes=args.match_modes,
             game_modes=args.game_modes,
+            min_rank=args.min_rank,
+            max_rank=args.max_rank,
             data_version=args.data_version,
             wave_pressure=args.wave_pressure,
+            glm_features=args.glm_features,
         )
         write_plan(plan, args.output)
         print(
@@ -103,6 +117,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             seed=plan["seed"],
             data_version=plan["data_version"],
             wave_pressure=plan.get("wave_pressure", False),
+            glm_features=plan.get("glm_features", False),
         )
         save_graph_shard(matches, args.output, plan, args.shard_id)
         print(

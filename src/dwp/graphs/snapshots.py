@@ -8,6 +8,7 @@ from typing import cast
 import polars as pl
 from boon import Demo, HeroStat, StatMode, data
 
+from dwp.graphs.bonuses import SIDES, bonus_features
 from dwp.graphs.waves import wave_features
 
 _NODE_COLUMNS = ("node_id", "node_type", "team_num", "x", "y", "z")
@@ -32,7 +33,7 @@ _DEFAULT_STATS = (
 
 
 @dataclass(frozen=True, slots=True)
-class GraphSnapshot:
+class GameState:
     """One sampled state, with separate feature tables for each node type.
 
     Node IDs identify accounts, objective lifetimes, and full zipline handles.
@@ -49,6 +50,30 @@ class GraphSnapshot:
     players: pl.DataFrame
     objectives: pl.DataFrame
     ziplines: pl.DataFrame
+
+    @staticmethod
+    def from_demo(
+        demo: Demo,
+        tick: int,
+        *,
+        wave_pressure: bool = True,
+        glm_features: bool = True,
+        data_version: str | None = None,
+    ) -> GameState:
+        """Read one exact active tick, including all replay model features by default."""
+        state = next(
+            iter_graphs(
+                demo,
+                ticks=[tick],
+                wave_pressure=wave_pressure,
+                glm_features=glm_features,
+                data_version=data_version,
+            ),
+            None,
+        )
+        if state is None:
+            raise ValueError(f"no active replay state at tick {tick}")
+        return state
 
     @property
     def nodes(self) -> pl.DataFrame:
@@ -104,6 +129,10 @@ class GraphSnapshot:
         )
 
 
+# Compatibility for existing graph encoders, prepared data and client imports.
+GraphSnapshot = GameState
+
+
 def _nodes(frame: pl.DataFrame, kind: str, node_id: pl.Expr) -> pl.DataFrame:
     """Give each feature table a common, nullable node-index schema."""
     return frame.with_columns(
@@ -153,7 +182,8 @@ def iter_graphs(
     data_version: str | None = None,
     baseline_stats: Sequence[HeroStat | str] = _DEFAULT_STATS,
     wave_pressure: bool = False,
-) -> Iterator[GraphSnapshot]:
+    glm_features: bool = False,
+) -> Iterator[GameState]:
     """Yield one graph at every N recorded ticks, within an optional window.
 
     Explicit ticks override every; start/end windows still apply. Paused ticks
@@ -169,13 +199,15 @@ def iter_graphs(
     bonuses, not just untouched hero stats. Without a version those fields are
     null. Catalogs may be downloaded by Boon. No match outcome is included.
     Set wave_pressure=True to add team and lane troop aggregates to global_info.
+    Set glm_features=True for Guardian, Mid Boss and pickup totals. Boon may
+    download its name and stat catalogs when these are not installed.
     """
     if every <= 0:
         raise ValueError("every must be positive")
     if data_version is not None and not data_version:
         raise ValueError("data_version must be a nonempty version string")
     datasets = ["player_ticks", "world_ticks", "ziplines"]
-    if wave_pressure:
+    if wave_pressure or glm_features:
         datasets.append("troopers")
     frames = cast(
         dict[str, pl.DataFrame],
@@ -196,6 +228,11 @@ def iter_graphs(
     )
     if tick_frame.is_empty():
         return
+    if glm_features:
+        # Collect event histories in one pass, even for a single requested tick.
+        demo.load(
+            "objectives", "mid_boss", "active_modifiers", "stat_modifier_events", "urn"
+        )
     frames = {
         name: frame.join(tick_frame, on="tick", how="semi")
         for name, frame in frames.items()
@@ -330,7 +367,7 @@ def iter_graphs(
                     .to_list(),
                     dtype=pl.List(pl.Int64),
                 ).alias(f"{side}_lineup")
-                for team, side in ((2, "hidden_king"), (3, "archmother"))
+                for team, side in SIDES.items()
             ),
             pl.when(pl.col("event") == "spawned")
             .then(True)
@@ -343,6 +380,13 @@ def iter_graphs(
         "global",
         pl.lit("global"),
     )
+    if glm_features:
+        global_info = global_info.join(
+            bonus_features(demo, tick_frame, frames["troopers"], data_version),
+            on="tick",
+            how="left",
+            validate="1:1",
+        )
     if wave_pressure:
         global_info = global_info.join(
             wave_features(tick_frame, frames["troopers"], objectives),
@@ -353,7 +397,7 @@ def iter_graphs(
     tables = (global_info, players, objectives, ziplines)
     groups = [table.partition_by("tick", as_dict=True) for table in tables]
     for tick in tick_values:
-        yield GraphSnapshot(
+        yield GameState(
             tick=tick,
             match_id=demo.match_id,
             build=demo.build,

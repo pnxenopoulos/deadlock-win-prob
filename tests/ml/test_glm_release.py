@@ -5,6 +5,7 @@ from shutil import copytree
 
 import pytest
 
+from dwp import WinProbabilityModel
 from dwp.ml.glm_release import load_glm_model
 from dwp.ml.releases import MODEL_NAMES, release_tag, validate_tag
 
@@ -14,6 +15,8 @@ def test_historical_bundle_loads_and_checks_assets(tmp_path, graph_snapshot):
     bundle = tmp_path / "bundle"
     copytree(Path(__file__).resolve().parents[2] / "models/glm-win/v1.0.0", bundle)
     model = load_glm_model(bundle, expected_tag=tag)
+    with pytest.raises(ValueError, match="game-clock"):
+        WinProbabilityModel.load(bundle)
     assert model.intercept == 0
     with pytest.raises(ValueError, match="replay-trained"):
         model.predict(graph_snapshot)
@@ -35,6 +38,22 @@ def test_release_tag(model):
     validate_tag(model, tag)
     with pytest.raises(ValueError, match="tag"):
         validate_tag(model, f"model/{MODEL_NAMES[model]}/v1.2.0")
+    named = release_tag(model, "1.0", "phantom-plus")
+    assert named == f"model/{MODEL_NAMES[model]}-phantom-plus/v1.0"
+    validate_tag(model, named)
+    validate_tag(model, named, allow_legacy=True)
+    with pytest.raises(ValueError, match="tag"):
+        validate_tag(model, named.replace("/v", "/"))
+
+
+@pytest.mark.parametrize(
+    "name", ["../test", "my tag", "a/b", "x\ny", "-x", "a--b", "x.", "x$()"]
+)
+def test_invalid_named_release(name):
+    with pytest.raises(ValueError, match="release name"):
+        release_tag("glm", "1.0", name)
+    with pytest.raises(ValueError, match="tag"):
+        validate_tag("glm", f"model/glm-win-{name}/v1.0")
 
 
 @pytest.mark.parametrize("version", ["1", "v1.0", "1.0.0", "v1.0.0", "1.02", "../1.0"])

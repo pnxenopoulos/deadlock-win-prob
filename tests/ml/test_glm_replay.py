@@ -7,11 +7,13 @@ import numpy as np
 import polars as pl
 import pytest
 
+from dwp import WinProbabilityModel
 from dwp.cli.train import main
 from dwp.data.planning import plan_matches, write_plan
 from dwp.data.preparation import ReplayMatch
+from dwp.graphs.bonuses import BONUS_FIELDS, SIDES
 from dwp.graphs.parquet import save_graph_shard
-from dwp.ml.glm import replay_states
+from dwp.ml.glm import WinGLM, advantages, replay_states
 from dwp.ml.glm_release import load_glm_model
 from dwp.ml.glm_training import train_glm
 
@@ -65,8 +67,48 @@ def test_tick_keeps_draft_and_distinguishes_dead_from_unobserved(snapshot):
     assert replay_states([old])["archmother_lineup"].to_list() == [list(range(7, 13))]
 
 
+def test_zipline_control_weights_lanes_equally_and_excludes_fixed_nodes(snapshot):
+    # Archmother holds 3/4 of the first lane and 0/2 of the second.
+    # Hidden King holds 0/4 and 1/2. Neutral nodes belong to neither team.
+    nodes = pl.DataFrame(
+        {
+            "lane": [1, 1, 1, 1, 4, 4, 4, 4, None],
+            "team_num": [3, 3, 3, 0, 2, 0, None, 2, 3],
+            "capturable": [True] * 7 + [False, True],
+        }
+    )
+    graph = replace(snapshot, ziplines=nodes)
+    states = replay_states([graph])
+    assert states["archmother_zipline_control"].item() == pytest.approx(0.375)
+    assert states["hidden_king_zipline_control"].item() == pytest.approx(0.25)
+    assert advantages(states, varying=False)["zipline_control"].item() == pytest.approx(
+        0.125
+    )
+    model = WinGLM(0, {"zipline_control": 1.0}, {}, False, replay_input=True)
+    base = model.predict(graph)["archmother"].item()
+    assert base > 0.5
+    for team, sign in ((2, -1), (3, 1)):
+        captured = nodes.with_columns(
+            team_num=pl.when(pl.col("team_num") == 0)
+            .then(team)
+            .otherwise(pl.col("team_num"))
+        )
+        after = model.predict(replace(graph, ziplines=captured))["archmother"].item()
+        assert sign * (after - base) > 0
+
+    for missing in (
+        nodes.clear(),
+        nodes.filter(~pl.col("capturable")),
+        nodes.filter(pl.col("team_num").is_null()),
+    ):
+        unknown = replace(graph, ziplines=missing)
+        assert replay_states([unknown])["archmother_zipline_control"].item() is None
+        assert model.predict(unknown)["archmother"].item() == 0.5
+
+
+@pytest.mark.parametrize("enriched", [False, True])
 def test_train_glm_on_prepared_replays_and_score_a_single_snapshot(
-    snapshot, tmp_path, monkeypatch
+    snapshot, tmp_path, monkeypatch, enriched
 ):
     pytest.importorskip("glum")
     ids = list(range(101, 111))
@@ -74,7 +116,19 @@ def test_train_glm_on_prepared_replays_and_score_a_single_snapshot(
         {"match_id": ids, "replay_url": [f"demo-{mid}" for mid in ids]}
     )
     monkeypatch.setattr("dwp.data.planning.select_candidates", lambda **_: candidates)
-    plan = plan_matches(matches=len(ids), workers=1, wave_pressure=False)
+    plan = plan_matches(
+        matches=len(ids), workers=1, wave_pressure=False, glm_features=enriched
+    )
+    original = snapshot
+    if enriched:
+        snapshot = replace(
+            snapshot,
+            global_info=snapshot.global_info.with_columns(
+                pl.lit(team - 2).alias(f"{side}_{field}")
+                for team, side in SIDES.items()
+                for field in BONUS_FIELDS
+            ),
+        )
     matches = [
         ReplayMatch(
             mid,
@@ -111,6 +165,20 @@ def test_train_glm_on_prepared_replays_and_score_a_single_snapshot(
             str(tmp_path / "plan.json"),
             "--model-version",
             "2.0",
+            *(
+                [
+                    "--release-name",
+                    "test-league",
+                    "--time-effects",
+                    "constant",
+                    "--draft-alpha",
+                    "0.01",
+                    "--state-alpha",
+                    "0.05",
+                ]
+                if enriched
+                else []
+            ),
             "--output",
             str(bundle),
         ]
@@ -120,8 +188,22 @@ def test_train_glm_on_prepared_replays_and_score_a_single_snapshot(
     splits = manifest["split"]["match_ids"]
     assert sorted(mid for subset in splits.values() for mid in subset) == ids
     assert manifest["fit"]["training_drafts"] == len(splits["train"])
-    model = load_glm_model(bundle, expected_tag="model/glm-win/2.0")
+    tag = "model/glm-win-test-league/v2.0" if enriched else "model/glm-win/2.0"
+    model = load_glm_model(bundle, expected_tag=tag)
+    common = WinProbabilityModel.load(bundle)
+    assert common.family == "glm" and common.version == tag
+    assert common.glm_features == enriched
+    assert common.predict(snapshot).equals(model.predict(snapshot))
+    assert common.predict(iter([snapshot, snapshot]), batch_size=1).height == 2
+    assert common.predict([snapshot, snapshot]).equals(
+        model.predict(replay_states([snapshot, snapshot]))
+    )
+    if enriched:
+        assert manifest["fit"]["draft_alpha"] == 0.01
+        assert manifest["fit"]["state_alpha"] == 0.05
+        assert not model.varying
     assert {
+        "zipline_control",
         "walker_standing",
         "barracks_standing",
         "shrine_standing",
@@ -129,6 +211,16 @@ def test_train_glm_on_prepared_replays_and_score_a_single_snapshot(
         "team_health_fraction",
     } <= model.coefficients.keys()
     assert model.intercept == 0 and min(model.coefficients.values()) >= 0
+    assert manifest["fit"]["state_features"] == list(model.coefficients)
+    if enriched:
+        assert set(BONUS_FIELDS) <= model.coefficients.keys()
+        with pytest.raises(ValueError, match="glm_features=True"):
+            model.predict(original)
+        assert model.contributions(snapshot).select(BONUS_FIELDS).row(
+            0
+        ) == pytest.approx([model.coefficients[field] for field in BONUS_FIELDS])
+    else:
+        assert set(BONUS_FIELDS).isdisjoint(model.coefficients)
     prediction = model.predict(snapshot)
     assert prediction.equals(model.predict(replay_states([snapshot])))
     assert prediction.equals(model.predict(replace(snapshot, match_id=99999)))

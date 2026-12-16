@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import polars as pl
 
-from dwp.graphs.snapshots import GraphSnapshot
+from dwp.graphs.bonuses import SIDES
+from dwp.graphs.snapshots import GameState
 from dwp.ml.tabular_features import LineupFeatures
 
 if TYPE_CHECKING:
@@ -15,7 +16,6 @@ if TYPE_CHECKING:
 
 _BASELINE = LineupFeatures()
 WINNER = "winner"
-SIDES = {2: "hidden_king", 3: "archmother"}
 _OBJECTIVES = ("walker", "barracks", "shrine", "patron")
 _PLAYER_FEATURES = (
     "souls",
@@ -63,7 +63,7 @@ def feature_columns(lineups: LineupFeatures) -> tuple[str, ...]:
     )
 
 
-def snapshot_row(graph: GraphSnapshot, lineups: LineupFeatures = _BASELINE) -> dict:
+def snapshot_row(graph: GameState, lineups: LineupFeatures = _BASELINE) -> dict:
     """Aggregate the observations at one replay tick for tabular models."""
     row = graph.global_info.select("elapsed_seconds", "mid_boss_up").row(0, named=True)
     row.update(match_id=graph.match_id, tick=graph.tick)
@@ -113,7 +113,7 @@ def snapshot_row(graph: GraphSnapshot, lineups: LineupFeatures = _BASELINE) -> d
 
 
 def tabular_features(
-    graphs: Sequence[GraphSnapshot], lineups: LineupFeatures = _BASELINE
+    graphs: Sequence[GameState], lineups: LineupFeatures = _BASELINE
 ) -> pl.DataFrame:
     """Return one row per snapshot with match ID, tick, and fixed model features.
 

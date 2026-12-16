@@ -1,0 +1,101 @@
+name: Release graph model
+run-name: Release graph ${{ inputs.release_name }} ${{ inputs.model_version }} on up to ${{ inputs.matches }} matches
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: Model version (required, enter MAJOR.MINOR such as 1.0 without the v prefix)
+        type: string
+        required: true
+      release_name:
+        description: Optional series name (lowercase letters, digits and hyphens, e.g. phantom-plus)
+        type: string
+      days:
+        description: Parquet build-age window in days
+        type: number
+        default: 1
+      matches:
+        description: Maximum usable matches to sample
+        type: number
+        default: 20
+      min_rank:
+        description: Minimum lobby rank inclusive (e.g. Phantom or 91, blank for any)
+        type: string
+      max_rank:
+        description: Maximum lobby rank inclusive (e.g. Ascendant or 106, blank for any)
+        type: string
+      match_mode:
+        description: Match mode
+        type: choice
+        options: [Ranked, Unranked, PrivateLobby, CoopBot, ServerTest, Tutorial, HeroLabs, NewPlayerPlacement]
+        default: Ranked
+      game_mode:
+        description: Game mode
+        type: choice
+        options: [Normal, OneVsOneTest, Sandbox, StreetBrawl, ExploreNYC, Internal]
+        default: Normal
+      workers:
+        description: Replay preparation workers (1-256)
+        type: number
+        default: 4
+      max_parallel:
+        description: Maximum concurrent replay preparation jobs
+        type: number
+        default: 4
+      every:
+        description: Ticks between replay snapshots
+        type: number
+        default: 4096
+      max_snapshots:
+        description: Maximum snapshots retained per match
+        type: number
+        default: 16
+      seed:
+        description: Random seed
+        type: number
+        default: 42
+      epochs:
+        description: Training epochs
+        type: number
+        default: 3
+      batch_size:
+        description: Graphs per tensor batch for training and evaluation
+        type: number
+        default: 2
+      learning_rate:
+        description: Learning rate
+        type: string
+        default: "0.0003"
+      wave_pressure:
+        description: Include lane trooper features
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/train.yml
+    with:
+      model: graph
+      release_name: ${{ inputs.release_name }}
+      model_version: ${{ inputs.model_version }}
+      days: ${{ inputs.days }}
+      matches: ${{ inputs.matches }}
+      min_rank: ${{ inputs.min_rank }}
+      max_rank: ${{ inputs.max_rank }}
+      match_mode: ${{ inputs.match_mode }}
+      game_mode: ${{ inputs.game_mode }}
+      workers: ${{ inputs.workers }}
+      max_parallel: ${{ inputs.max_parallel }}
+      every: ${{ inputs.every }}
+      max_snapshots: ${{ inputs.max_snapshots }}
+      seed: ${{ inputs.seed }}
+      epochs: ${{ inputs.epochs }}
+      batch_size: ${{ inputs.batch_size }}
+      learning_rate: ${{ inputs.learning_rate }}
+      wave_pressure: ${{ inputs.wave_pressure }}

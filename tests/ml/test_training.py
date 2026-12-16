@@ -158,6 +158,12 @@ def test_cli_runs_the_pipeline(
         [
             "--days",
             "2",
+            "--release-name",
+            "high-rank",
+            "--min-rank",
+            "Ascendant",
+            "--max-rank",
+            "116",
             "--matches",
             "6",
             "--epochs",
@@ -179,6 +185,12 @@ def test_cli_runs_the_pipeline(
         ]
     )
     assert prepare.call_args.kwargs["days"] == 2
+    assert prepare.call_args.kwargs["min_rank"] == 101
+    assert prepare.call_args.kwargs["max_rank"] == 116
+    assert (
+        json.loads((output / "run.json").read_text())["data"]["model_tag"]
+        == "model/graph-win-high-rank/v1.0"
+    )
     assert prepare.call_args.kwargs["match_modes"] == ["Ranked"]
     assert prepare.call_args.kwargs["wave_pressure"] is True
     assert load_model(output / "model.pt")[1].wave_pressure
@@ -229,6 +241,10 @@ def test_kumo_cli_forwards_context_and_estimator_settings(
             "6861",
             "--context-rows",
             "512",
+            "--release-name",
+            "test-pool",
+            "--min-rank",
+            "91",
             "--num-estimators",
             "3",
             "--output",
@@ -240,6 +256,8 @@ def test_kumo_cli_forwards_context_and_estimator_settings(
         train.call_args.kwargs["context_rows"],
         train.call_args.kwargs["num_estimators"],
     ) == (512, 3)
+    assert train.call_args.kwargs["model_version"] == "model/kumo-win-test-pool/v1.0"
+    assert train.call_args.kwargs["sampling"]["min_rank"] == 91
 
 
 @pytest.mark.parametrize(

@@ -69,7 +69,7 @@ class _OnnxModel(nn.Module):
 
 
 def onnx_inputs(graphs: Sequence[GraphTensors]) -> dict[str, np.ndarray]:
-    """Collate CPU features to the browser contract, masking empty type slots."""
+    """Collate CPU features for ONNX inference, masking empty type slots."""
     batch = GraphBatch.from_graphs(graphs, pad_empty_types=True).to("cpu")
     values = (
         *batch.numeric,
@@ -305,19 +305,26 @@ def export_onnx(
     (output / "parity.json").write_text(
         json.dumps(parity, indent=2) + "\n", encoding="utf-8"
     )
+    data = source_run.get("data", {})
+    source = data.get("preparation_plan", {}).get("source", data)
     manifest = {
         "format_version": 1,
         "model_version": model_version
-        or source_run.get("data", {}).get("model_tag")
+        or data.get("model_tag")
         or hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         "model": "model.onnx",
         "encoder": "encoder.json",
         "checkpoint": "model.pt",
         "opset": 18,
         "model_config": model.config,
-        "data_version": source_run.get("data", {})
-        .get("preparation_plan", {})
-        .get("data_version", source_run.get("data", {}).get("data_version")),
+        "dataset": {
+            k: source[k]
+            for k in ("days", "match_modes", "game_modes", "min_rank", "max_rank")
+            if k in source
+        },
+        "data_version": data.get("preparation_plan", {}).get(
+            "data_version", data.get("data_version")
+        ),
         "dimensions": {
             "batch": "number of graphs, at least 1",
             "players": "padded player slots, at least 1",

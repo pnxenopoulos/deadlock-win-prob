@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import polars as pl
 import pytest
 
+from dwp import WinProbabilityModel
 from dwp.data.datasets import split_matches
 from dwp.data.preparation import ReplayMatch
 from dwp.graphs.snapshots import GraphSnapshot
@@ -173,6 +174,28 @@ def test_kumo_context_uses_only_training_matches(model_bundle: Path) -> None:
     assert set(context[WINNER]) == {"archmother", "hidden_king"}
     manifest = json.loads((model_bundle / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["model_version"] == "model/kumo-win/1.0"
+
+
+def test_common_kumo_interface_uses_bundle_and_preserves_order(
+    model_bundle, tabular_graph, monkeypatch
+):
+    path = model_bundle / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["model_version"] = "model/kumo-win-competitive/v1.0"
+    path.write_text(json.dumps(manifest))
+
+    def predict(_, frame, *, columns):
+        assert columns == FEATURE_COLUMNS
+        return frame.select(
+            archmother=pl.col("tick") / 1000, hidden_king=1 - pl.col("tick") / 1000
+        )
+
+    monkeypatch.setattr("dwp.ml.tabular.predict_probabilities", predict)
+    common = WinProbabilityModel.load(model_bundle)
+    assert common.family == "kumo" and common.version == manifest["model_version"]
+    result = common.predict([tabular_graph, replace(tabular_graph, tick=200)])
+    assert result.columns == ["hidden_king", "archmother"]
+    assert result["archmother"].to_list() == pytest.approx([0.1, 0.2])
 
 
 def test_kumo_loader_rejects_a_changed_context(model_bundle: Path) -> None:

@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import math
 import os
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -11,7 +12,8 @@ from typing import get_args
 
 import torch
 
-from dwp.data.deadlock_api import GameMode, MatchMode
+from dwp.cli.ranks import add_rank_options
+from dwp.data.deadlock_api import GameMode, MatchMode, validate_ranks
 from dwp.data.planning import read_plan
 from dwp.data.preparation import prepare_matches
 from dwp.graphs.parquet import load_graph_shards
@@ -78,6 +80,23 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Expected preparation plan (required with --prepared-data)",
     )
     parser.add_argument("--model", choices=tuple(MODEL_NAMES), default="graph")
+    add_rank_options(parser)
+    parser.add_argument(
+        "--release-name", default="", help="Optional release series, e.g. phantom-plus"
+    )
+    parser.add_argument(
+        "--draft-alpha", type=float, help="GLM draft ridge penalty (default 0.003)"
+    )
+    parser.add_argument(
+        "--state-alpha",
+        type=float,
+        help="GLM state ridge penalty (default searches 0.003 and 0.03)",
+    )
+    parser.add_argument(
+        "--time-effects",
+        choices=("auto", "constant", "varying"),
+        help="GLM time effects (default auto)",
+    )
     parser.add_argument(
         "--wave-pressure",
         action=argparse.BooleanOptionalAction,
@@ -142,7 +161,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     features = args.features or DEFAULT_FEATURE_SET
     wave_pressure = args.model == "graph" and args.wave_pressure is not False
     try:
-        tag = release_tag(args.model, args.model_version)
+        tag = release_tag(args.model, args.model_version, args.release_name)
+        validate_ranks(args.min_rank, args.max_rank)
+        if args.prepared_data is not None and (
+            args.min_rank is not None or args.max_rank is not None
+        ):
+            raise ValueError(
+                "set rank filters on dwp-prepare plan when using prepared data"
+            )
+        if args.model != "glm" and any(
+            value is not None
+            for value in (args.draft_alpha, args.state_alpha, args.time_effects)
+        ):
+            raise ValueError(
+                "--draft-alpha, --state-alpha and --time-effects apply only to GLM"
+            )
+        for alpha in (args.draft_alpha, args.state_alpha):
+            if alpha is not None and (not math.isfinite(alpha) or alpha <= 0):
+                raise ValueError("GLM penalties must be finite and positive")
         graph_config = None
         if args.model == "graph":
             graph_config = TrainingConfig(
@@ -226,9 +262,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         "days": args.days,
         "match_modes": args.match_modes,
         "game_modes": args.game_modes,
+        "min_rank": args.min_rank,
+        "max_rank": args.max_rank,
     }
     if args.prepared_data is not None:
         plan = read_plan(args.plan)
+        if args.model == "glm" and not plan.get("glm_features", False):
+            logging.getLogger(__name__).warning(
+                "Plan lacks GLM objective and buff data. To include these features, "
+                "prepare fresh shards with dwp-prepare plan --glm-features."
+            )
         if wave_pressure and not plan.get("wave_pressure", False):
             parser.error(
                 "this plan has no wave data; prepare a new plan or use --no-wave-pressure"
@@ -257,8 +300,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             candidate_limit=args.candidate_limit,
             match_modes=args.match_modes,
             game_modes=args.game_modes,
+            min_rank=args.min_rank,
+            max_rank=args.max_rank,
             data_version=args.data_version if args.model == "graph" else None,
             wave_pressure=wave_pressure,
+            glm_features=args.model == "glm",
         )
     if args.model == "glm":
         from threadpoolctl import threadpool_limits
@@ -275,6 +321,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 validation_fraction=args.validation_fraction,
                 bins=args.bins,
                 sampling=sampling,
+                draft_alpha=args.draft_alpha if args.draft_alpha is not None else 0.003,
+                state_alpha=args.state_alpha,
+                time_effects=args.time_effects or "auto",
             )
         print(
             json.dumps(
@@ -302,6 +351,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             num_estimators=args.num_estimators,
             features=features,
             data_version=args.data_version,
+            sampling=sampling,
         )
     else:
         assert graph_config is not None
