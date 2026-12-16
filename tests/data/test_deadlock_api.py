@@ -10,7 +10,11 @@ import requests
 from polars.testing import assert_frame_equal
 
 from dwp.data._http import USER_AGENT
-from dwp.data.deadlock_api import load_latest_match_salts, load_recent_matches
+from dwp.data.deadlock_api import (
+    load_latest_match_salts,
+    load_recent_matches,
+    rank_bound,
+)
 
 
 def test_load_latest_match_salts(tmp_path: Path) -> None:
@@ -242,3 +246,37 @@ def test_limit_keeps_unique_matches_and_newer_files_first(
     assert result["match_id"].to_list() == [1, 10]
     with pytest.raises(ValueError, match="limit"):
         load_recent_matches(7, limit=0)
+
+
+def test_match_rank_filter_is_inclusive_and_precedes_limit(
+    match_player_response, tmp_path
+):
+    path = tmp_path / "recent.parquet"
+    rows = pl.read_parquet(path).head(1)
+    badges = [0, None, 86, 91, 91, 96, 101, 106, 111]
+    pl.concat([rows] * len(badges)).with_columns(
+        match_id=pl.Series([1, 2, 3, 4, 4, 5, 6, 7, 8]),
+        average_badge=pl.Series(badges, dtype=pl.UInt32),
+        player_rank_initial_display_rank=pl.lit(116),
+        average_badge_team0=pl.lit(0),
+    ).write_parquet(path)
+    assert load_recent_matches(2)["match_id"].to_list() == list(range(1, 9))
+    assert load_recent_matches(2, min_rank=91, max_rank=106)["match_id"].to_list() == [
+        4,
+        5,
+        6,
+        7,
+    ]
+    assert load_recent_matches(2, min_rank=91, limit=2)["match_id"].to_list() == [4, 5]
+    assert load_recent_matches(2, max_rank=91)["match_id"].to_list() == [3, 4]
+    assert load_recent_matches(2, min_rank=96, max_rank=96)["match_id"].to_list() == [5]
+    assert rank_bound("phantom") == 91
+    assert rank_bound("Ascendant", upper=True) == 106
+    assert rank_bound("114", upper=True) == 114
+
+
+@pytest.mark.parametrize("low,high", [(0, None), (97, None), (None, 117), (101, 91)])
+def test_invalid_rank_never_fetches(low, high, match_player_response):
+    with pytest.raises(ValueError, match="rank"):
+        load_recent_matches(2, min_rank=low, max_rank=high)
+    match_player_response.raise_for_status.assert_not_called()

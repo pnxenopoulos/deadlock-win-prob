@@ -38,6 +38,10 @@ def test_planning_is_disjoint_balanced_and_deterministic(
     assert set.union(*pools) == set(range(100, 112))
     assert plan_matches(matches=7, workers=3, every=1234, max_snapshots=2) == plan
     assert plan_matches(matches=7, workers=3, every=4321)["plan_id"] != plan["plan_id"]
+    glm = plan_matches(
+        matches=7, workers=3, every=1234, max_snapshots=2, glm_features=True
+    )
+    assert glm["glm_features"] and glm["plan_id"] != plan["plan_id"]
     path = tmp_path / "plan.json"
     write_plan(plan, path)
     assert read_plan(path) == plan
@@ -59,6 +63,17 @@ def test_workers_are_capped_by_target_and_available_urls(candidates: Mock) -> No
     candidates.return_value = candidates.return_value.head(2)
     with pytest.raises(ValueError, match="three candidates"):
         plan_matches(matches=3)
+
+
+def test_rank_bounds_reach_discovery_and_plan_identity(candidates, tmp_path):
+    from dwp.cli.prepare import main
+
+    path = tmp_path / "ranked.json"
+    main(["plan", "--min-rank", "Phantom", "--max-rank", "105", "--output", str(path)])
+    plan = read_plan(path)
+    assert plan["source"]["min_rank"] == candidates.call_args.kwargs["min_rank"] == 91
+    assert plan["source"]["max_rank"] == candidates.call_args.kwargs["max_rank"] == 105
+    assert plan["plan_id"] != plan_matches()["plan_id"]
 
 
 @pytest.mark.parametrize(

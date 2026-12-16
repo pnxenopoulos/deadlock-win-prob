@@ -58,6 +58,8 @@ def select_candidates(
     candidate_limit: int | None = None,
     match_modes: Sequence[MatchMode] = ("Ranked",),
     game_modes: Sequence[GameMode] = ("Normal",),
+    min_rank: int | None = None,
+    max_rank: int | None = None,
 ) -> pl.DataFrame:
     """Query recent matches/salts once and return a seeded candidate URL order."""
     if days < 1 or matches < 3:
@@ -68,7 +70,9 @@ def select_candidates(
     logger.info(
         "Loading up to %d recent candidate matches (file age <= %d days)", limit, days
     )
-    recent = load_recent_matches(days, match_modes, game_modes, limit=limit)
+    recent = load_recent_matches(
+        days, match_modes, game_modes, limit=limit, min_rank=min_rank, max_rank=max_rank
+    )
     ids: list[int] = (
         recent.filter(pl.col("winning_team").is_in(["Team0", "Team1"]))["match_id"]
         .unique()
@@ -94,6 +98,7 @@ def prepare_replays(
     seed: int = 42,
     data_version: str | None = None,
     wave_pressure: bool = True,
+    glm_features: bool = False,
 ) -> list[ReplayMatch]:
     """Parse assigned URLs, replacing failed candidates up to a match quota.
 
@@ -129,6 +134,7 @@ def prepare_replays(
                         end_tick=end - 1,
                         data_version=data_version,
                         wave_pressure=wave_pressure,
+                        glm_features=glm_features,
                     )
                 )
                 # Reject recordings with no players; their global state cannot train a useful model.
@@ -172,8 +178,11 @@ def prepare_matches(
     candidate_limit: int | None = None,
     match_modes: Sequence[MatchMode] = ("Ranked",),
     game_modes: Sequence[GameMode] = ("Normal",),
+    min_rank: int | None = None,
+    max_rank: int | None = None,
     data_version: str | None = None,
     wave_pressure: bool = True,
+    glm_features: bool = False,
 ) -> list[ReplayMatch]:
     """Discover and parse a bounded sample for the local end-to-end command.
 
@@ -190,6 +199,8 @@ def prepare_matches(
         candidate_limit=candidate_limit,
         match_modes=match_modes,
         game_modes=game_modes,
+        min_rank=min_rank,
+        max_rank=max_rank,
     )
     prepared = prepare_replays(
         replays,
@@ -199,6 +210,7 @@ def prepare_matches(
         seed=seed,
         data_version=data_version,
         wave_pressure=wave_pressure,
+        glm_features=glm_features,
     )
     if len(prepared) < 3:
         raise ValueError(

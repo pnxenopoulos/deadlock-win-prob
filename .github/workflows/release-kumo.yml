@@ -1,0 +1,101 @@
+name: Release Kumo model
+run-name: Release Kumo ${{ inputs.release_name }} ${{ inputs.model_version }} on up to ${{ inputs.matches }} matches
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: Model version (required, enter MAJOR.MINOR such as 1.0 without the v prefix)
+        type: string
+        required: true
+      release_name:
+        description: Optional series name (lowercase letters, digits and hyphens, e.g. phantom-plus)
+        type: string
+      days:
+        description: Parquet build-age window in days
+        type: number
+        default: 1
+      matches:
+        description: Maximum usable matches to sample
+        type: number
+        default: 20
+      min_rank:
+        description: Minimum lobby rank inclusive (e.g. Phantom or 91, blank for any)
+        type: string
+      max_rank:
+        description: Maximum lobby rank inclusive (e.g. Ascendant or 106, blank for any)
+        type: string
+      match_mode:
+        description: Match mode
+        type: choice
+        options: [Ranked, Unranked, PrivateLobby, CoopBot, ServerTest, Tutorial, HeroLabs, NewPlayerPlacement]
+        default: Ranked
+      game_mode:
+        description: Game mode
+        type: choice
+        options: [Normal, OneVsOneTest, Sandbox, StreetBrawl, ExploreNYC, Internal]
+        default: Normal
+      workers:
+        description: Replay preparation workers (1-256)
+        type: number
+        default: 4
+      max_parallel:
+        description: Maximum concurrent replay preparation jobs
+        type: number
+        default: 4
+      every:
+        description: Ticks between replay snapshots
+        type: number
+        default: 4096
+      max_snapshots:
+        description: Maximum snapshots retained per match
+        type: number
+        default: 16
+      seed:
+        description: Random seed
+        type: number
+        default: 42
+      features:
+        description: Feature set
+        type: choice
+        options: [heroes-items, heroes, baseline]
+        default: heroes-items
+      data_version:
+        description: Matching boon-data client version (required for Kumo heroes-items)
+        type: string
+      context_rows:
+        description: Maximum context rows
+        type: number
+        default: 2048
+      num_estimators:
+        description: Number of ensemble estimators
+        type: number
+        default: 8
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/train.yml
+    with:
+      model: kumo
+      release_name: ${{ inputs.release_name }}
+      model_version: ${{ inputs.model_version }}
+      days: ${{ inputs.days }}
+      matches: ${{ inputs.matches }}
+      min_rank: ${{ inputs.min_rank }}
+      max_rank: ${{ inputs.max_rank }}
+      match_mode: ${{ inputs.match_mode }}
+      game_mode: ${{ inputs.game_mode }}
+      workers: ${{ inputs.workers }}
+      max_parallel: ${{ inputs.max_parallel }}
+      every: ${{ inputs.every }}
+      max_snapshots: ${{ inputs.max_snapshots }}
+      seed: ${{ inputs.seed }}
+      features: ${{ inputs.features }}
+      data_version: ${{ inputs.data_version }}
+      context_rows: ${{ inputs.context_rows }}
+      num_estimators: ${{ inputs.num_estimators }}

@@ -12,7 +12,7 @@ from typing import Literal
 import polars as pl
 from boon import data
 
-from dwp.graphs.snapshots import GraphSnapshot
+from dwp.graphs.snapshots import GameState
 
 type FeatureSet = Literal["baseline", "heroes", "heroes-items"]
 DEFAULT_FEATURE_SET: FeatureSet = "heroes-items"
@@ -84,7 +84,7 @@ class LineupFeatures:
 
     @classmethod
     def fit(
-        cls, graphs: Iterable[GraphSnapshot], items: ItemCatalog | None = None
+        cls, graphs: Iterable[GameState], items: ItemCatalog | None = None
     ) -> LineupFeatures:
         """Collect hero IDs from observed training lineups."""
         ids = {

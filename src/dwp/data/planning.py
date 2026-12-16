@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
-from dwp.data.deadlock_api import GameMode, MatchMode
+from dwp.data.deadlock_api import GameMode, MatchMode, validate_ranks
 from dwp.data.preparation import select_candidates
 
 
@@ -31,6 +31,7 @@ class PreparationPlan(TypedDict):
     seed: int
     data_version: str | None
     wave_pressure: NotRequired[bool]
+    glm_features: NotRequired[bool]
     source: dict[str, object]
     shards: list[ShardPlan]
 
@@ -53,8 +54,11 @@ def plan_matches(
     candidate_limit: int | None = None,
     match_modes: Sequence[MatchMode] = ("Ranked",),
     game_modes: Sequence[GameMode] = ("Normal",),
+    min_rank: int | None = None,
+    max_rank: int | None = None,
     data_version: str | None = None,
     wave_pressure: bool = True,
+    glm_features: bool = False,
 ) -> PreparationPlan:
     """Discover once, shuffle once, then assign disjoint pools and fair quotas.
 
@@ -68,6 +72,7 @@ def plan_matches(
         )
     if data_version is not None and not data_version:
         raise ValueError("data_version must be nonempty")
+    validate_ranks(min_rank, max_rank)
     replays = select_candidates(
         days=days,
         matches=matches,
@@ -75,6 +80,8 @@ def plan_matches(
         candidate_limit=candidate_limit,
         match_modes=match_modes,
         game_modes=game_modes,
+        min_rank=min_rank,
+        max_rank=max_rank,
     )
     if replays.height < 3:
         raise ValueError("at least three candidates with replay URLs are required")
@@ -107,8 +114,12 @@ def plan_matches(
         },
         "shards": shards,
     }
+    if min_rank is not None or max_rank is not None:
+        plan["source"].update(min_rank=min_rank, max_rank=max_rank)
     if wave_pressure:
         plan["wave_pressure"] = True
+    if glm_features:
+        plan["glm_features"] = True
     plan["plan_id"] = _fingerprint(plan)
     logging.getLogger(__name__).info(
         "Planned %d candidate URLs across %d workers for up to %d matches",

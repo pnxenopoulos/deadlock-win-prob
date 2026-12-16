@@ -1,83 +1,36 @@
-name: Train win probability model
-run-name: Train ${{ inputs.model }} ${{ inputs.model_version }} on up to ${{ inputs.matches }} matches from ${{ inputs.days }} day(s)
+name: Shared model training and publication
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      model:
-        description: Model to train
-        type: choice
-        options: [graph, kumo, glm]
-        default: graph
-      model_version:
-        description: Model version (MAJOR.MINOR, for example 2.0)
-        type: string
-        required: true
-      features:
-        description: Feature set (Kumo only)
-        type: choice
-        options: [heroes-items, heroes, baseline]
-        default: heroes-items
-      data_version:
-        description: Matching boon-data client version (required for Kumo heroes-items)
-        type: string
-      context_rows:
-        description: Maximum context rows (Kumo only)
-        type: number
-        default: 2048
-      num_estimators:
-        description: Number of ensemble estimators (Kumo only)
-        type: number
-        default: 8
-      days:
-        description: Parquet build-age window in days
-        type: number
-        default: 1
-      matches:
-        description: Maximum usable matches to sample (at least 3 for graph, 4 for Kumo or GLM)
-        type: number
-        default: 20
-      workers:
-        description: Replay preparation workers (1-256)
-        type: number
-        default: 4
-      max_parallel:
-        description: Maximum concurrent replay preparation jobs
-        type: number
-        default: 4
-      epochs:
-        description: Training epochs (graph)
-        type: number
-        default: 3
-      every:
-        description: Ticks between replay snapshots
-        type: number
-        default: 4096
-      max_snapshots:
-        description: Maximum snapshots retained per match
-        type: number
-        default: 16
-      batch_size:
-        description: Graphs per tensor batch for training and evaluation
-        type: number
-        default: 2
-      seed:
-        description: Random seed
-        type: number
-        default: 42
-      match_mode:
-        description: Match mode
-        type: choice
-        options: [Ranked, Unranked, PrivateLobby, CoopBot, ServerTest, Tutorial, HeroLabs, NewPlayerPlacement]
-        default: Ranked
-      game_mode:
-        description: Game mode
-        type: choice
-        options: [Normal, OneVsOneTest, Sandbox, StreetBrawl, ExploreNYC, Internal]
-        default: Normal
+      model: {type: string, required: true}
+      release_name: {type: string}
+      model_version: {type: string, required: true}
+      days: {type: number, required: true}
+      matches: {type: number, required: true}
+      min_rank: {type: string}
+      max_rank: {type: string}
+      match_mode: {type: string, required: true}
+      game_mode: {type: string, required: true}
+      workers: {type: number, required: true}
+      max_parallel: {type: number, required: true}
+      every: {type: number, required: true}
+      max_snapshots: {type: number, required: true}
+      seed: {type: number, required: true}
+      time_effects: {type: string}
+      draft_alpha: {type: string}
+      state_alpha: {type: string}
+      epochs: {type: number}
+      batch_size: {type: number}
+      learning_rate: {type: string}
+      wave_pressure: {type: boolean}
+      features: {type: string}
+      data_version: {type: string}
+      context_rows: {type: number}
+      num_estimators: {type: number}
 
 concurrency:
-  group: train-${{ inputs.model }}-${{ inputs.model_version }}
+  group: train-${{ inputs.model }}-${{ inputs.release_name }}-${{ inputs.model_version }}
   cancel-in-progress: false
 
 permissions:
@@ -119,8 +72,9 @@ jobs:
           DATA_VERSION: ${{ inputs.data_version }}
           MATCHES: ${{ inputs.matches }}
           MODEL_VERSION: ${{ inputs.model_version }}
+          RELEASE_NAME: ${{ inputs.release_name }}
         run: |
-          tag=$(PYTHONPATH=src python3 -m dwp.ml.releases "$MODEL" "$MODEL_VERSION")
+          tag=$(PYTHONPATH=src python3 -m dwp.ml.releases "$MODEL" "$MODEL_VERSION" --release-name="$RELEASE_NAME")
           echo "model_tag=$tag" >> "$GITHUB_OUTPUT"
           if [ "$MODEL" != graph ] && [ "$MATCHES" -lt 4 ]; then
             echo "Kumo and GLM need at least four matches." >&2
@@ -152,14 +106,22 @@ jobs:
           SEED: ${{ inputs.seed }}
           MATCH_MODE: ${{ inputs.match_mode }}
           GAME_MODE: ${{ inputs.game_mode }}
+          MIN_RANK: ${{ inputs.min_rank }}
+          MAX_RANK: ${{ inputs.max_rank }}
+          WAVE_PRESSURE: ${{ inputs.wave_pressure }}
         shell: bash
         run: |
           set -euo pipefail
-          wave_args=()
-          if [ "$MODEL" != graph ]; then
-            wave_args+=(--no-wave-pressure)
+          feature_args=()
+          if [ "$MODEL" != graph ] || [ "$WAVE_PRESSURE" != true ]; then
+            feature_args+=(--no-wave-pressure)
           fi
-          uv run --locked --no-dev dwp-prepare plan "${wave_args[@]}" \
+          if [ -n "$MIN_RANK" ]; then feature_args+=(--min-rank="$MIN_RANK"); fi
+          if [ -n "$MAX_RANK" ]; then feature_args+=(--max-rank="$MAX_RANK"); fi
+          if [ "$MODEL" = glm ]; then
+            feature_args+=(--glm-features)
+          fi
+          uv run --locked --no-dev dwp-prepare plan "${feature_args[@]}" \
             --days "$DAYS" --matches "$MATCHES" --workers "$WORKERS" \
             --max-parallel "$MAX_PARALLEL" --every "$EVERY" \
             --max-snapshots "$MAX_SNAPSHOTS" --seed "$SEED" \
@@ -282,6 +244,12 @@ jobs:
           NUM_ESTIMATORS: ${{ inputs.num_estimators }}
           DATA_VERSION: ${{ inputs.data_version }}
           MODEL_VERSION: ${{ inputs.model_version }}
+          RELEASE_NAME: ${{ inputs.release_name }}
+          TIME_EFFECTS: ${{ inputs.time_effects }}
+          DRAFT_ALPHA: ${{ inputs.draft_alpha }}
+          STATE_ALPHA: ${{ inputs.state_alpha }}
+          WAVE_PRESSURE: ${{ inputs.wave_pressure }}
+          LEARNING_RATE: ${{ inputs.learning_rate }}
           EPOCHS: ${{ inputs.epochs }}
           BATCH_SIZE: ${{ inputs.batch_size }}
           SEED: ${{ inputs.seed }}
@@ -304,7 +272,7 @@ jobs:
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
           extra=()
-          args=(--prepared-data prepared --plan plan/plan.json)
+          args=(--prepared-data prepared --plan plan/plan.json --release-name="$RELEASE_NAME")
           output=runs/ci
           if [ "$MODEL" = kumo ]; then
             extra=(--extra tabular)
@@ -315,20 +283,26 @@ jobs:
             output=runs/ci/model
           elif [ "$MODEL" = glm ]; then
             extra=(--extra glm)
+            args+=(--draft-alpha="$DRAFT_ALPHA" --time-effects="$TIME_EFFECTS")
+            if [ -n "$STATE_ALPHA" ]; then args+=(--state-alpha="$STATE_ALPHA"); fi
             output=runs/ci/model
           else
-            args+=(--epochs "$EPOCHS" --batch-size "$BATCH_SIZE")
+            args+=(--epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --learning-rate="$LEARNING_RATE")
+            if [ "$WAVE_PRESSURE" != true ]; then args+=(--no-wave-pressure); fi
           fi
           /usr/bin/time -v -o training-resources.log \
             uv run --locked --no-dev "${extra[@]}" dwp-train \
             --model "$MODEL" --model-version "$MODEL_VERSION" "${args[@]}" \
             --seed "$SEED" \
             --device cpu --threads 2 --output "$output" 2>&1 | tee training.log
+          # Keep the training date with the artifact even if publication is retried later.
+          printf '**Trained on** %s (UTC)\n\n' "$(date -u +%Y-%m-%d)" > runs/ci/release-notes.md
       - name: Prepare the versioned release bundle
         id: bundle
         env:
           MODEL: ${{ inputs.model }}
           TAG: ${{ needs.plan.outputs.model_tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "$MODEL" = graph ]; then
             uv run --locked --no-dev --extra export dwp-export runs/ci/model.pt \
@@ -340,7 +314,9 @@ jobs:
           fi
           jq -e --arg tag "$TAG" '.model_version == $tag' runs/ci/model/manifest.json
           echo "model_version=$TAG" >> "$GITHUB_OUTPUT"
-          cat runs/ci/model/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat runs/ci/model/summary.md >> runs/ci/release-notes.md
+          printf '\n\nTraining run: %s\n' "$RUN_URL" >> runs/ci/release-notes.md
+          cat runs/ci/release-notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload model, metrics, and logs
         id: model_artifact
         if: always()
@@ -381,7 +357,6 @@ jobs:
           TAG: ${{ needs.train.outputs.model_version }}
           MODEL: ${{ inputs.model }}
           REVISION: ${{ github.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -404,8 +379,7 @@ jobs:
             (cd "$bundle" && printf '%s  context.parquet\n' "$hash" | sha256sum --check)
             latest=--latest=false
           fi
-          cat "$bundle/summary.md" > release-notes.md
-          printf '\nTraining run: %s\n' "$RUN_URL" >> release-notes.md
+          notes=artifact/runs/ci/release-notes.md
           if gh release view "$TAG" --json isDraft --jq .isDraft > release-state.txt; then
             if [ "$(cat release-state.txt)" = false ]; then
               gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
@@ -416,19 +390,7 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
             gh release create "$TAG" --draft --target "$REVISION" \
-              --title "$TAG" --notes-file release-notes.md "${assets[@]}"
+              --title "$TAG" --notes-file "$notes" "${assets[@]}"
           fi
-          gh release edit "$TAG" --title "$TAG" --target "$REVISION" --notes-file release-notes.md --draft=false "$latest"
+          gh release edit "$TAG" --title "$TAG" --target "$REVISION" --notes-file "$notes" --draft=false "$latest"
           gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
-
-  website:
-    name: Deploy scenario editor with this model
-    if: inputs.model == 'graph'
-    needs: [train, release]
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/pages.yml
-    with:
-      model_version: ${{ needs.train.outputs.model_version }}

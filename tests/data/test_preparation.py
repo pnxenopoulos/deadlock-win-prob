@@ -67,15 +67,24 @@ def test_sampling_is_reproducible_and_uses_native_winner(
         assert match.label == match.match_id % 2
         assert len(match.graphs) == 2 and all(g.tick < 200 for g in match.graphs)
     source["load_recent_matches"].assert_called_with(
-        1, ("Ranked",), ("Normal",), limit=100
+        1, ("Ranked",), ("Normal",), limit=100, min_rank=None, max_rank=None
     )
     assert source["iter_graphs"].call_args.kwargs == {
         "every": 4096,
         "end_tick": 199,
         "data_version": "v1",
         "wave_pressure": True,
+        "glm_features": False,
     }
     assert source["load_replay"].call_args.kwargs["session"] is not None
+
+
+def test_glm_preparation_requests_pickups_without_wave_pressure(
+    source: dict[str, Mock],
+) -> None:
+    prepare_matches(matches=3, glm_features=True, wave_pressure=False)
+    kwargs = source["iter_graphs"].call_args.kwargs
+    assert kwargs["glm_features"] and not kwargs["wave_pressure"]
 
 
 def test_failed_candidates_are_replaced(

@@ -89,6 +89,7 @@ def train_tabular(
     num_estimators: int = DEFAULT_NUM_ESTIMATORS,
     features: FeatureSet = DEFAULT_FEATURE_SET,
     data_version: str | None = None,
+    sampling: dict | None = None,
 ) -> dict[str, ProbabilityMetrics]:
     """Fit a context from training matches, then evaluate held-out matches.
 
@@ -220,6 +221,7 @@ def train_tabular(
     manifest = {
         "format_version": 1,
         "model_version": model_version,
+        "dataset": sampling or {},
         "architecture": "KumoTabular small",
         "target": WINNER,
         "labels": ["hidden_king", "archmother"],

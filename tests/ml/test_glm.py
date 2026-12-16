@@ -4,11 +4,14 @@ import numpy as np
 import polars as pl
 import pytest
 
+from dwp.graphs.bonuses import BONUS_FIELDS
 from dwp.ml.glm import WinGLM, advantages, draft_score, fit_draft, fit_win_glm
 
 
 def balanced():
     side = {
+        **dict.fromkeys(BONUS_FIELDS, 1),
+        "zipline_control": 0.4,
         "gold_net_worth": 30_000.0,
         "alive": 5,
         "health_fraction": 0.8,
@@ -56,6 +59,8 @@ def test_signed_effects_and_living_heroes_do_not_change_the_draft():
             "walker_health_fraction",
             "health_fraction",
             "mean_level",
+            "zipline_control",
+            *BONUS_FIELDS,
         ):
             col = side + "_" + field
             changed = states.with_columns(pl.col(col) + 0.1)
@@ -80,6 +85,27 @@ def test_signed_effects_and_living_heroes_do_not_change_the_draft():
     )
 
 
+def test_time_varying_coefficients_blend_on_the_log_odds_scale():
+    states = balanced().with_columns(
+        archmother_gold_net_worth=pl.lit(40_000),
+        archmother_alive=pl.lit(6),
+    )
+    model = WinGLM(
+        0,
+        {
+            "net_worth_10k_early": 0.4,
+            "net_worth_10k_late": 0.2,
+            "living_heroes_early": 0.0,
+            "living_heroes_late": 0.6,
+        },
+        {},
+        True,
+    )
+    # Active minutes 0, 10, 15, 30 and 60. At 15 minutes the late weight is 1/4.
+    log_odds = model.contributions(states).sum_horizontal()
+    np.testing.assert_allclose(log_odds, [0.4, 0.4, 0.5, 0.8, 0.8])
+
+
 def test_patron_bar_reset_and_unknown_measurement():
     s = balanced().head(1)
     states = pl.concat(
@@ -99,17 +125,33 @@ def test_patron_bar_reset_and_unknown_measurement():
     assert advantages(s, varying=False)["living_heroes"].item() == 0
 
 
-def test_fit_keeps_constraint_when_labels_favor_fewer_survivors():
+@pytest.mark.parametrize("value", [-0.01, np.nan, np.inf])
+def test_model_rejects_invalid_state_effects_but_allows_signed_draft(value):
+    WinGLM(0, {"guardian_standing": 0.0}, {"1": -0.1}, False)
+    with pytest.raises(ValueError, match="finite nonnegative"):
+        WinGLM(0, {"guardian_standing": value}, {}, False)
+
+
+@pytest.mark.parametrize("varying", [False, True])
+def test_fit_keeps_constraints_even_when_labels_favor_a_disadvantage(varying):
     pytest.importorskip("glum")
     rows = pl.concat(
         [
-            balanced().with_columns(archmother_alive=pl.lit(alive), label=pl.lit(label))
-            for alive, label in [(2, 1), (6, 0), (2, 1), (6, 0), (5, 1), (3, 0)]
+            balanced().with_columns(
+                archmother_alive=pl.lit(5 + delta),
+                archmother_gold_net_worth=pl.lit(30_000 + 5000 * delta),
+                archmother_zipline_control=pl.lit(0.4 + 0.2 * delta),
+                label=pl.lit(label),
+                **{f"archmother_{field}": pl.lit(1 + delta) for field in BONUS_FIELDS},
+            )
+            for delta, label in [(-1, 1), (1, 0)]
         ]
     )
-    model = fit_win_glm(rows, {}, alpha=0.03, varying=True)
+    model = fit_win_glm(rows, {}, alpha=0.03, varying=varying)
+    assert set(BONUS_FIELDS) <= model.coefficients.keys()
     assert min(model.coefficients.values()) >= 0
     predicted = model.predict(rows)
+    np.testing.assert_allclose(predicted["archmother"], 0.5)
     np.testing.assert_allclose(predicted["archmother"] + predicted["hidden_king"], 1)
 
 

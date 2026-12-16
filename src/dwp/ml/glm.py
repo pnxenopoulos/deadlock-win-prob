@@ -2,21 +2,52 @@
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import InitVar, dataclass
+from math import isfinite
 
 import numpy as np
 import polars as pl
 
-from dwp.graphs.snapshots import GraphSnapshot
-from dwp.ml.tabular import FEATURE_COLUMNS, SIDES, snapshot_row
+from dwp.graphs.bonuses import BONUS_FIELDS, SIDES
+from dwp.graphs.snapshots import GameState
+from dwp.ml.tabular import FEATURE_COLUMNS, snapshot_row
+
+OPTIONAL_REPLAY_FIELDS = ("zipline_control", *BONUS_FIELDS)
 
 
-def replay_states(graphs: Iterable[GraphSnapshot]) -> pl.DataFrame:
+def _zipline_control(nodes: pl.DataFrame) -> dict[str, float | None]:
+    """Mean share of capturable nodes owned per observed lane at this tick."""
+    if nodes.is_empty():
+        return {f"{side}_zipline_control": None for side in SIDES.values()}
+    # Lanes differ in node density. Neutral nodes count in the denominator,
+    # while unknown ownership supplies no evidence for either side.
+    return (
+        nodes.filter(
+            pl.col("capturable"),
+            pl.col("lane").is_not_null(),
+            pl.col("team_num").is_in([0, *SIDES]),
+        )
+        .group_by("lane")
+        .agg(
+            (pl.col("team_num") == team).mean().alias(f"{side}_zipline_control")
+            for team, side in SIDES.items()
+        )
+        .drop("lane")
+        .mean()
+        .row(0, named=True)
+    )
+
+
+def replay_states(graphs: Iterable[GameState]) -> pl.DataFrame:
     """Project each tick independently. Missing pawns cannot reduce a team's totals."""
     rows = []
     for graph in graphs:
         row = snapshot_row(graph)
+        row.update(_zipline_control(graph.ziplines))
         setup = graph.global_info.row(0, named=True)
         for team, side in SIDES.items():
+            for field in BONUS_FIELDS:
+                key = f"{side}_{field}"
+                row[key] = setup.get(key)  # Absent in older prepared shards.
             players = graph.players.filter(pl.col("team_num") == team)
             ids = players["hero_id"].to_list()
             # Older shards have no setup roster. Only this tick may supply its picks.
@@ -59,6 +90,11 @@ def replay_states(graphs: Iterable[GraphSnapshot]) -> pl.DataFrame:
                 if name != "gold_net_worth_diff"
             },
             **{f"{side}_lineup": pl.List(pl.Int64) for side in SIDES.values()},
+            **{
+                f"{side}_{field}": pl.Float64
+                for side in SIDES.values()
+                for field in OPTIONAL_REPLAY_FIELDS
+            },
         },
     )
 
@@ -112,6 +148,11 @@ def advantages(
     terms["patron_remaining_bars"] = _patron_bars("archmother") - _patron_bars(
         "hidden_king"
     )
+    for field in OPTIONAL_REPLAY_FIELDS:
+        if all(f"{side}_{field}" in states.columns for side in SIDES.values()):
+            terms[field] = _difference(field)
+        elif fields is not None and field in fields:
+            raise ValueError(f"missing team columns for {field}")
     return states.select(
         [
             terms[name].fill_nan(0).fill_null(0).alias(name)
@@ -185,16 +226,34 @@ class WinGLM:
     replay_input: InitVar[bool] = False
 
     def __post_init__(self, replay_input: bool) -> None:
+        # Enforce the same contract for loaded bundles as for the bounded fit.
+        # Draft weights are signed and are not game-state advantages.
+        for name, value in self.coefficients.items():
+            if not isfinite(value) or value < 0:
+                raise ValueError(f"{name} must have a finite nonnegative coefficient")
         self._replay_input = replay_input
 
-    def contributions(self, states: pl.DataFrame | GraphSnapshot) -> pl.DataFrame:
+    def contributions(
+        self, states: pl.DataFrame | GameState | Sequence[GameState]
+    ) -> pl.DataFrame:
         """Return additive contributions to Archmother log-odds for each snapshot."""
-        if isinstance(states, GraphSnapshot):
+        if not isinstance(states, pl.DataFrame):
             if not self._replay_input:
                 raise ValueError(
                     "Scoring a replay snapshot requires a replay-trained GLM bundle"
                 )
-            states = replay_states([states])
+            batch = (states,) if isinstance(states, GameState) else states
+            required = self.coefficients.keys() & set(BONUS_FIELDS)
+            if any(
+                f"{side}_{field}" not in state.global_info.columns
+                for state in batch
+                for field in required
+                for side in SIDES.values()
+            ):
+                raise ValueError(
+                    "This GLM requires iter_graphs(..., glm_features=True)"
+                )
+            states = replay_states(batch)
         terms = advantages(states, varying=self.varying, fields=list(self.coefficients))
         return terms.select(
             pl.col(k) * v for k, v in self.coefficients.items()
@@ -203,7 +262,9 @@ class WinGLM:
             draft=pl.Series(draft_score(states, self.hero_weights)),
         )
 
-    def predict(self, states: pl.DataFrame | GraphSnapshot) -> pl.DataFrame:
+    def predict(
+        self, states: pl.DataFrame | GameState | Sequence[GameState]
+    ) -> pl.DataFrame:
         """Score replay/scenario rows with fixed rosters. No fitting library is required."""
         logit = self.contributions(states).sum_horizontal().to_numpy()
         archmother = np.exp(-np.logaddexp(0, -logit))
@@ -225,6 +286,8 @@ def fit_win_glm(
     if set(states["label"]) != {0, 1}:
         raise ValueError("state fitting needs both winning sides")
     x = advantages(states, varying=varying, fields=fields)
+    # Every column is an advantage for Archmother. Early/late clock weights
+    # are also nonnegative, so the bound holds throughout the interpolation.
     fitted = GeneralizedLinearRegressor(
         family="binomial",
         fit_intercept=False,

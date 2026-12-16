@@ -10,7 +10,8 @@ import pytest
 from boon import Demo, HeroStat, StatMode
 from polars.testing import assert_frame_equal
 
-from dwp.graphs.snapshots import iter_graphs
+from dwp import GameState
+from dwp.graphs.snapshots import GraphSnapshot, iter_graphs
 
 
 @pytest.fixture
@@ -167,6 +168,23 @@ def catalog(demo: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mock
     return getter
 
 
+def test_game_state_from_demo_targets_exact_active_tick(demo):
+    demo.snapshots.return_value = {
+        key: frame.filter(pl.col("tick") == 10)
+        for key, frame in demo.snapshots.return_value.items()
+    }
+    state = GameState.from_demo(demo, tick=10, wave_pressure=False, glm_features=False)
+    assert isinstance(state, GameState) and isinstance(state, GraphSnapshot)
+    assert state.tick == 10 and state.match_id == demo.match_id
+    assert demo.snapshots.call_args.kwargs["ticks"] == [10]
+    world = demo.snapshots.return_value["world_ticks"]
+    demo.snapshots.return_value["world_ticks"] = world.with_columns(
+        is_paused=pl.lit(True)
+    )
+    with pytest.raises(ValueError, match="no active replay state"):
+        GameState.from_demo(demo, tick=10, wave_pressure=False, glm_features=False)
+
+
 def test_sampling_and_recorded_features(demo: Mock) -> None:
     original = demo.snapshots.return_value["player_ticks"].clone()
     graphs = list(iter_graphs(demo, every=10))
@@ -223,6 +241,87 @@ def test_objective_state_is_causal_and_keeps_lifetimes(demo: Mock) -> None:
         True,
         False,
     ]
+
+
+def test_glm_objectives_and_buffs_are_causal(demo: Mock, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "dwp.graphs.bonuses.modifier_names",
+        lambda _: {
+            1: "gun_powerup_pickup/gun_powerup_pickup",
+            2: "gun_powerup_pickup/near_rejuv",
+            3: "citadel_item_pickup_rejuv/modifier_citadel_rebirth_credit",
+            4: "casting_powerup_pickup",
+        },
+    )
+    demo.players = pl.DataFrame(
+        {"steam_id": [11, 22, 33], "team_num": [2, 3, 2], "hero_id": [101, 102, 103]},
+        schema_overrides={"steam_id": pl.UInt64},
+    )
+    demo.snapshots.return_value["troopers"] = pl.DataFrame(
+        {
+            "tick": [0, 0, 10, 10, 10, 10],
+            "team_num": [2, 3, 2, 3, 3, 2],
+            "trooper_type": ["trooper_boss"] * 5 + ["trooper"],
+            "entity_id": [1, 2, 1, 2, 2, 3],
+            "health": [100, 100, 0, 70, 70, 50],
+        },
+        schema_overrides={"tick": pl.Int32},
+    )
+    demo.mid_boss = pl.DataFrame(
+        {
+            "tick": [5, 11, 15],
+            "event": ["killed", "picked_up", "killed"],
+            "team_num": [4, 2, 4],
+        },
+        schema_overrides={"tick": pl.Int32},
+    )
+    demo.active_modifiers = pl.DataFrame(
+        [
+            (3, 102, "applied", 1, 1),
+            (4, 102, "changed", 1, 1),
+            (5, 101, "applied", 2, 2),  # Proximity aura.
+            (6, 101, "applied", 3, 3),
+            (6, 103, "applied", 4, 3),  # Same capture, missing pawn.
+            (10, 102, "applied", 5, 4),
+            (11, 101, "removed", 3, 3),
+            (11, 103, "removed", 4, 3),
+            (12, 102, "removed", 1, 1),
+            (15, 102, "removed", 5, 4),
+            (16, 101, "applied", 1, 3),  # Serial reused after removal.
+            (21, 102, "applied", 6, 1),
+        ],
+        schema=["tick", "hero_id", "event", "serial", "modifier_id"],
+        orient="row",
+    )
+    demo.urn = pl.DataFrame(
+        {
+            "tick": [5, 10, 12, 21],
+            "hero_id": [101, 102, 103, 101],
+            "event": ["dropped", "returned", "returned", "returned"],
+            "team_num": [0] * 4,
+        }
+    )
+    demo.stat_modifier_events = pl.DataFrame(
+        {
+            "tick": [3, 4, 6, 7, 12, 14, 21],
+            "hero_id": [101] * 4 + [102, 102, 103],
+            "stat_type": ["health"] * 4 + ["ammo", "health", "ammo"],
+            "amount": [15, -10, 10, 15, 3, 20, 3],
+        }
+    )
+    graphs = list(iter_graphs(demo, every=10, glm_features=True))
+    assert "troopers" in demo.snapshots.call_args.args[0]
+    totals = pl.concat([graph.global_info for graph in graphs])
+    assert totals["hidden_king_guardian_standing"].to_list() == [1, 0, 0]
+    assert totals["archmother_guardian_standing"].to_list() == [1, 1, 0]
+    assert totals["hidden_king_mid_boss_captures"].to_list() == [0, 1, 2]
+    assert totals["hidden_king_rejuvenators"].to_list() == [0, 2, 1]
+    assert totals["archmother_bridge_buffs"].to_list() == [0, 2, 0]
+    assert totals["hidden_king_bridge_buffs"].to_list() == [0, 0, 0]
+    assert totals["archmother_urn_returns"].to_list() == [0, 1, 1]
+    assert totals["hidden_king_urn_returns"].to_list() == [0, 0, 1]
+    assert totals["archmother_permanent_buff_gains"].to_list() == [0, 0, 2]
+    assert totals["hidden_king_permanent_buff_gains"].to_list() == [0, 2, 2]
 
 
 def test_zipline_snapshot_control_and_missing_geometry(demo: Mock) -> None:
